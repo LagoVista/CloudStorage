@@ -12,6 +12,12 @@ namespace LagoVista.CloudStorage.Interfaces
 
     public interface ICloudFileStorageClient
     {
+        /// <summary>Ensure a container exists and, when requested, verify provider-enforced expiration of its objects.
+        /// Null retention does not modify existing policies. Unsupported or conflicting retention must fail.
+        /// Call before uploading to a dedicated temporary container, not for every file.</summary>
+        Task<InvokeResult> EnsureContainerAsync(string containerName, TimeSpan? retention = null)
+            => Task.FromResult(InvokeResult.FromError("Container provisioning or retention is not supported by this file storage provider."));
+
         Task<InvokeResult<Uri>> AddFileAsync(string containerName, string fileName, byte[] data, string contentType = "application/octet-stream", string cacheControl = null, bool rejectUpdates = false);
 
         Task<InvokeResult<Uri>> UpdateFileAsync(string containerName, string fileName, string data, string contentType = "text/plain", string cacheControl = null);

@@ -45,6 +45,27 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.File
             _accessKey = accessKey;
         }
 
+        public async Task<InvokeResult> EnsureContainerAsync(string containerName, TimeSpan? retention = null)
+        {
+            if (String.IsNullOrWhiteSpace(containerName)) throw new ArgumentNullException(nameof(containerName));
+            if (retention.HasValue)
+                return InvokeResult.FromError("Azure container lifecycle provisioning is not supported by this file storage provider.");
+            if (String.IsNullOrWhiteSpace(_accountId) || String.IsNullOrWhiteSpace(_accessKey))
+                return InvokeResult.FromError("Azure storage connection settings are required to provision a container.");
+
+            try
+            {
+                var connectionString = $"DefaultEndpointsProtocol=https;AccountName={_accountId};AccountKey={_accessKey}";
+                var serviceClient = new BlobServiceClient(connectionString);
+                await serviceClient.GetBlobContainerClient(containerName).CreateIfNotExistsAsync().ConfigureAwait(false);
+                return InvokeResult.Success;
+            }
+            catch (Exception ex)
+            {
+                return InvokeResult.FromError("Container provisioning failed: " + ex.GetType().Name);
+            }
+        }
+
         public Task<InvokeResult<Uri>> CreateWriteUrlAsync(string containerName, string fileName, string contentType, TimeSpan validFor, CloudStorageUrlScope scope)
         {
             return CreateWriteUrlAsync(containerName, fileName, contentType, validFor);

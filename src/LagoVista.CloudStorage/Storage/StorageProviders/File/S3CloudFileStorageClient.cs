@@ -7,6 +7,8 @@ using LagoVista.Core.PlatformSupport;
 using LagoVista.IoT.Logging.Loggers;
 using Minio;
 using Minio.DataModel.Args;
+using Minio.DataModel.ILM;
+using Minio.Exceptions;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -60,6 +62,88 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.File
             _runtimeControls = runtimeControls;
             _client = BuildClient(_settings.Host, _settings.Port, _settings.UseTls);
             _readUrlClient = BuildClient(_settings.PublicHost, _settings.PublicPort, _settings.PublicUseTls);
+        }
+
+        internal const string RetentionRuleId = "lagovista-container-retention";
+
+        public async Task<InvokeResult> EnsureContainerAsync(string containerName, TimeSpan? retention = null)
+        {
+            if (String.IsNullOrWhiteSpace(containerName))
+                throw new ArgumentNullException(nameof(containerName));
+            if (retention.HasValue && !IsSupportedRetention(retention.Value))
+                return InvokeResult.FromError("S3 container retention must be a positive whole number of days.");
+
+            try
+            {
+                await EnsureBucketExistsAsync(containerName).ConfigureAwait(false);
+                if (!retention.HasValue)
+                    return InvokeResult.Success;
+
+                var versioning = await _client.GetVersioningAsync(new GetVersioningArgs().WithBucket(containerName)).ConfigureAwait(false);
+                if (versioning != null && !String.IsNullOrEmpty(versioning.Status) && versioning.Status != "Off")
+                    return InvokeResult.FromError("Container retention requires an unversioned bucket.");
+
+                var days = (int)retention.Value.TotalDays;
+                var current = await ReadLifecycleAsync(containerName).ConfigureAwait(false);
+                if (current?.Rules?.Count > 0)
+                    return MatchesRetention(current, days) ? InvokeResult.Success :
+                        InvokeResult.FromError("Container already has a different lifecycle policy; no policy was modified.");
+
+                var desired = CreateRetention(days);
+                await _client.SetBucketLifecycleAsync(new SetBucketLifecycleArgs()
+                    .WithBucket(containerName).WithLifecycleConfiguration(desired)).ConfigureAwait(false);
+
+                var verified = await ReadLifecycleAsync(containerName).ConfigureAwait(false);
+                return MatchesRetention(verified, days) ? InvokeResult.Success :
+                    InvokeResult.FromError("Container lifecycle policy could not be verified.");
+            }
+            catch (Exception ex)
+            {
+                _logger.AddException(this.Tag(), ex, containerName.ToKVP("containerName"));
+                return InvokeResult.FromError("Container provisioning or retention verification failed: " + ex.GetType().Name);
+            }
+        }
+
+        private async Task<LifecycleConfiguration> ReadLifecycleAsync(string containerName)
+        {
+            try
+            {
+                return await _client.GetBucketLifecycleAsync(new GetBucketLifecycleArgs().WithBucket(containerName)).ConfigureAwait(false);
+            }
+            catch (MinioException ex) when (ex.Response?.Code == "NoSuchLifecycleConfiguration")
+            {
+                return null;
+            }
+        }
+
+        internal static bool IsSupportedRetention(TimeSpan retention) =>
+            retention >= TimeSpan.FromDays(1) && retention.Ticks % TimeSpan.TicksPerDay == 0;
+
+        internal static LifecycleConfiguration CreateRetention(int days) =>
+            new LifecycleConfiguration(new List<LifecycleRule>
+            {
+                new LifecycleRule
+                {
+                    ID = RetentionRuleId,
+                    Status = LifecycleRule.LifecycleRuleStatusEnabled,
+                    Filter = new RuleFilter { Prefix = String.Empty },
+                    Expiration = new Expiration { Days = days }
+                }
+            });
+
+        internal static bool MatchesRetention(LifecycleConfiguration configuration, int days)
+        {
+            if (configuration?.Rules?.Count != 1)
+                return false;
+
+            var rule = configuration.Rules[0];
+            return rule.Status == LifecycleRule.LifecycleRuleStatusEnabled &&
+                rule.Expiration?.Days == days && String.IsNullOrEmpty(rule.Expiration.ExpiryDate) &&
+                rule.Expiration.ExpiredObjectDeleteMarker != true &&
+                String.IsNullOrEmpty(rule.Filter?.Prefix) && rule.Filter?.Tag == null &&
+                rule.Filter?.TheAndOperator == null &&
+                rule.TransitionObject == null && rule.NoncurrentVersionExpirationObject == null &&
+                rule.NoncurrentVersionTransitionObject == null && rule.AbortIncompleteMultipartUploadObject == null;
         }
 
         public async Task<InvokeResult<Uri>> AddFileAsync(string containerName, string fileName, byte[] data, string contentType = "application/octet-stream", string cacheControl = null, bool rejectUpdates = false)

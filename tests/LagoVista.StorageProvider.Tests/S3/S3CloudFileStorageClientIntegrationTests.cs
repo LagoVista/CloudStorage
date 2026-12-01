@@ -140,6 +140,24 @@ namespace LagoVista.StorageProvider.Tests.S3
         }
 
 
+        [TestMethod]
+        public async Task EnsureContainerRetention_IsIdempotentAndRejectsConflictingPolicy()
+        {
+            // Dedicated disposable-test container, never the shared round-trip container.
+            const string bucket = "cloudstorage-retention-tests";
+            var client = new S3CloudFileStorageClient(_settings, _logger);
+            var first = await client.EnsureContainerAsync(bucket, TimeSpan.FromDays(7));
+            Assert.IsTrue(first.Successful, first.ErrorMessage);
+            var repeated = await client.EnsureContainerAsync(bucket, TimeSpan.FromDays(7));
+            Assert.IsTrue(repeated.Successful, repeated.ErrorMessage);
+            var conflict = await client.EnsureContainerAsync(bucket, TimeSpan.FromDays(8));
+            Assert.IsFalse(conflict.Successful);
+            var unchanged = await client.EnsureContainerAsync(bucket, TimeSpan.FromDays(7));
+            Assert.IsTrue(unchanged.Successful, unchanged.ErrorMessage);
+            var noPolicyChange = await client.EnsureContainerAsync(bucket);
+            Assert.IsTrue(noPolicyChange.Successful);
+        }
+
         private sealed class TestS3Settings : IS3ObjectStorageConnectionSettings
         {
             public string Host => "localhost";
