@@ -12,6 +12,7 @@
     <PackageReference Include="MSTest.TestFramework" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="../../src/LagoVista.Relational/LagoVista.Relational.csproj" />
+    <ProjectReference Include="../../Apps/LagoVista.Relational.MigrationRuntime/LagoVista.Relational.MigrationRuntime.csproj" />
+    <ProjectReference Include="../../Apps/LagoVista.Relational.SemanticMigrator/LagoVista.Relational.SemanticMigrator.csproj" />
   </ItemGroup>
 </Project>

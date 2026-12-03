@@ -1,0 +1,3 @@
+# EF migration automation restored
+
+2026-12-03: Restored the semantic migration runner, configuration tests, schema drift tests and database job catalog after the temporary retirement in commit `03abfc7d`. The runner now consumes the existing LagoVista.Core.Configuration client instead of AppSupport's LagoVista.Configuration.Client. The RemoteConfigurationBootstrap configuration section, endpoint, app key, deployment identity, timeout, no-fallback policy and database targets are unchanged. Errors from the Core client are summarized without remote response content to avoid exposing secrets. No database or deployment changes were made.

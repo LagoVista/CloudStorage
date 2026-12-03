@@ -1,8 +1,7 @@
 using System.Data.Common;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
-using LagoVista.Configuration.Client.Models;
-using LagoVista.IoT.WebHost.Common.Config;
+using LagoVista.Core.Configuration;
 using Microsoft.Extensions.Configuration;
 
 namespace LagoVista.Relational.MigrationRuntime;
@@ -16,6 +15,7 @@ public static class MigrationConfigurationLoader
     public const string SourceVariable = "MIGRATION_CONFIG_SOURCE";
     public const string DeploymentVariable = "MIGRATION_DEPLOYMENT";
     public const string SettingsSection = "DbMigrator";
+    private const string BootstrapSection = "RemoteConfigurationBootstrap";
 
     public static async Task<ResolvedMigrationConfiguration> LoadAsync(
         string imageAppKey,
@@ -26,9 +26,9 @@ public static class MigrationConfigurationLoader
     {
         ValidateIdentity(imageAppKey, target, expectedDatabase, expectedProvider);
         var settings = new ConfigurationBuilder().AddEnvironmentVariables().Build();
-        var bootstrapSection = settings.GetSection(ConfigurationBootstrapSettings.SectionName);
-        var hasBootstrap = !string.IsNullOrWhiteSpace(bootstrapSection[nameof(ConfigurationBootstrapSettings.ConfigurationServiceBaseUrl)]) ||
-                           !string.IsNullOrWhiteSpace(bootstrapSection[nameof(ConfigurationBootstrapSettings.AuthorizationToken)]);
+        var bootstrapSection = settings.GetSection(BootstrapSection);
+        var hasBootstrap = !string.IsNullOrWhiteSpace(bootstrapSection[nameof(RemoteConfigurationSettings.ConfigurationServiceBaseUrl)]) ||
+                           !string.IsNullOrWhiteSpace(bootstrapSection[nameof(RemoteConfigurationSettings.AuthorizationToken)]);
         var mode = (settings[SourceVariable] ?? "auto").Trim().ToLowerInvariant();
         if (mode is not ("auto" or "config-server" or "direct"))
             throw new InvalidOperationException("MIGRATION_CONFIG_SOURCE must be 'auto', 'config-server' or 'direct'.");
@@ -40,24 +40,32 @@ public static class MigrationConfigurationLoader
             if (deployment is not ("dev" or "live"))
                 throw new InvalidOperationException("MIGRATION_DEPLOYMENT must explicitly be 'dev' or 'live' in Config Server mode.");
 
-            var bootstrap = new ConfigurationBootstrapSettings
+            var bootstrap = new RemoteConfigurationSettings
             {
-                ConfigurationServiceBaseUrl = bootstrapSection[nameof(ConfigurationBootstrapSettings.ConfigurationServiceBaseUrl)]!,
-                AuthorizationToken = bootstrapSection[nameof(ConfigurationBootstrapSettings.AuthorizationToken)]!,
-                TimeoutMs = int.TryParse(bootstrapSection[nameof(ConfigurationBootstrapSettings.TimeoutMs)], out var timeout) &&
+                ConfigurationServiceBaseUrl = bootstrapSection[nameof(RemoteConfigurationSettings.ConfigurationServiceBaseUrl)]!,
+                AuthorizationToken = bootstrapSection[nameof(RemoteConfigurationSettings.AuthorizationToken)]!,
+                TimeoutMs = int.TryParse(bootstrapSection[nameof(RemoteConfigurationSettings.TimeoutMs)], out var timeout) &&
                             timeout > 0 ? timeout : 15000
             };
             bootstrap.Validate();
             using var client = new HttpClient();
             var configurationClient = new RemoteConfigurationClient(client);
-            var result = await configurationClient.LoadAsync(
-                bootstrap, MigrationConfigurationContract.ApplicationKey, deployment, ct).ConfigureAwait(false);
-            if (!result.Success || result.ResolvedConfiguration?.Values is null)
+            LagoVista.Core.Models.Configuration.ResolvedConfiguration resolved;
+            try
+            {
+                resolved = await configurationClient.LoadAsync(
+                    bootstrap, MigrationConfigurationContract.ApplicationKey, deployment, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // The Core client may include remote response content in an exception.
+                // Keep migration diagnostics free of potentially secret configuration values.
                 throw new InvalidOperationException(
-                    $"Config Server resolution failed for migration app '{MigrationConfigurationContract.ApplicationKey}' and deployment '{deployment}'. Stage={result.FailureStage}; attempts={result.AttemptCount}. No direct connection fallback is permitted.");
+                    $"Config Server resolution failed for migration app '{MigrationConfigurationContract.ApplicationKey}' and deployment '{deployment}'. Failure type: {ex.GetType().Name}. No direct connection fallback is permitted.");
+            }
 
             var remoteConfig = new ConfigurationBuilder()
-                .AddInMemoryCollection(result.ResolvedConfiguration.Values.Select(pair =>
+                .AddInMemoryCollection(resolved.Values.Select(pair =>
                     new KeyValuePair<string, string?>(pair.Key, pair.Value)))
                 .Build();
             return ResolveRemoteTarget(remoteConfig, target, expectedDatabase,
