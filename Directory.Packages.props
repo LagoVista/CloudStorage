@@ -7,7 +7,6 @@
     <PackageVersion Include="Azure.Storage.Blobs" Version="12.27.0" />
     <PackageVersion Include="CassandraCSharpDriver" Version="3.22.0" />
     <PackageVersion Include="coverlet.collector" Version="6.0.4" />
-    <PackageVersion Include="LagoVista.AI.Models" Version="7.0.475" />
     <PackageVersion Include="LagoVista.Core" Version="7.0.77" />
     <PackageVersion Include="LagoVista.Configuration.Client" Version="7.0.39" />
     <PackageVersion Include="LagoVista.Core.Configuration" Version="7.0.77" />

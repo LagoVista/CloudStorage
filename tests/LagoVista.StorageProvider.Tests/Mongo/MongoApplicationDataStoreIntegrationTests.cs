@@ -1,4 +1,3 @@
-using LagoVista.AI.Models;
 using LagoVista.CloudStorage.Storage;
 using LagoVista.CloudStorage.Storage.ConnectionSettings;
 using LagoVista.CloudStorage.Storage.StorageProviders.Mongo;
@@ -132,58 +131,6 @@ namespace LagoVista.StorageProvider.Tests.Mongo
         }
 
         [TestMethod]
-        public async Task ActualVisitorFlowState_NestedPersonaFirst_QueryRemovesVersionMetadata()
-        {
-            var organization = EntityHeader.Create("ORG1", "Organization One");
-            var state = new ConversationFlowState
-            {
-                Id = NormalizedId32.Factory(),
-                Organization = organization,
-                Key = "app-trex-jennifer-welcome",
-                Name = "Welcome",
-                Objective = "Help the visitor begin",
-                ConversationStrategy = "Ask one relevant question"
-            };
-
-            // The production persona can register this exact class map as a nested value.
-            new ConversationFlowDefinition
-            {
-                Id = NormalizedId32.Factory(),
-                InitialNodeKey = "welcome",
-                Nodes = new System.Collections.Generic.List<ConversationFlowNode>
-                {
-                    new ConversationFlowNode
-                    {
-                        Key = "welcome", StateKey = state.Key, ResolvedState = state
-                    }
-                }
-            }.ToBsonDocument();
-
-            Assert.IsTrue(BsonClassMap.IsClassMapRegistered(typeof(ConversationFlowState)));
-            await _store.InsertAsync(state);
-
-            var raw = _mongoClient.GetDatabase(_databaseName)
-                .GetCollection<BsonDocument>(StorageRecordIdentity.GetCollectionName<ConversationFlowState>());
-            var document = await raw.Find(Builders<BsonDocument>.Filter.Empty).FirstOrDefaultAsync();
-            Assert.IsNotNull(document);
-            Assert.IsTrue(document.Contains("_storageVersion"));
-
-            var query = new StorageQuery<ConversationFlowState>()
-                .Where(x => x.Organization.Id, StorageFilterOperator.Equal, organization.Id)
-                .Where(x => x.Key, StorageFilterOperator.Equal, state.Key)
-                .WithPage(new StoragePageRequest(3));
-
-            var page = await _store.QueryAsync(query);
-            Assert.AreEqual(1, page.Items.Count);
-            Assert.AreEqual(state.Key, page.Items.Single().Key);
-
-            var loaded = await _store.GetAsync<ConversationFlowState>(
-                new StorageKey(state.Id.Value, organization.Id));
-            Assert.IsNotNull(loaded);
-            Assert.AreEqual(state.Key, loaded.Key);
-        }
-
-        [TestMethod]
         public async Task NestedStateClassMapFirst_ApplicationDataGetAndQueryIgnoreProviderMetadata()
         {
             var organization = EntityHeader.Create("ORG1", "Organization One");
@@ -215,6 +162,7 @@ namespace LagoVista.StorageProvider.Tests.Mongo
                 .WithPage(new StoragePageRequest(3)));
             Assert.AreEqual(1, results.Items.Count);
             Assert.AreEqual(state.Id, results.Items.Single().Id);
+            Assert.AreEqual(state.Key, results.Items.Single().Key);
         }
 
         [TestMethod]
