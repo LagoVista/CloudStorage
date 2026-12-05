@@ -49,6 +49,7 @@ namespace LagoVista.CloudStorage.Storage
         internal static void ValidateDimensionKey(string key)
         {
             if (String.IsNullOrWhiteSpace(key)) throw new ArgumentNullException(nameof(key));
+            if (!String.Equals(key, key.Trim(), StringComparison.Ordinal)) throw new ArgumentException("Dimension keys cannot contain leading or trailing whitespace.", nameof(key));
             key = key.Trim();
             if (key.Length > 64 || key[0] < 'a' || key[0] > 'z' ||
                 key.Any(character =>
@@ -114,9 +115,10 @@ namespace LagoVista.CloudStorage.Storage
             var values = new Dictionary<string, object>(StringComparer.Ordinal);
             foreach (var dimension in dimensions ?? new Dictionary<string, object>())
             {
-                MetricDimensionDefinition.ValidateDimensionKey(dimension.Key);
-                if (dimension.Value == null) throw new ArgumentException($"Dimension '{dimension.Key}' cannot be null.", nameof(dimensions));
-                values.Add(dimension.Key, dimension.Value);
+                var key = dimension.Key?.Trim();
+                MetricDimensionDefinition.ValidateDimensionKey(key);
+                if (dimension.Value == null) throw new ArgumentException($"Dimension '{key}' cannot be null.", nameof(dimensions));
+                values.Add(key, dimension.Value);
             }
             Dimensions = new ReadOnlyDictionary<string, object>(values);
         }
