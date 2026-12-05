@@ -121,7 +121,7 @@ namespace LagoVista.StorageProvider.Tests.Postgres
             var definition = CreateDefinition();
             await store.RegisterDefinitionAsync(definition);
 
-            var start = CurrentUtcHour();
+            var start = CurrentUtcHour().AddHours(-2);
             await store.RecordBatchAsync(new[]
             {
                 CreateRecord("daily-1", "ORG1", definition.Key, start.AddMinutes(10), "api-host", "success", "east", 1, false),
