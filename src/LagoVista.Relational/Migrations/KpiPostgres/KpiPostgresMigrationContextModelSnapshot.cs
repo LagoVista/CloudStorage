@@ -1,3 +1,4 @@
+using System;
 // Frozen initial KPI PostgreSQL model. Keep this independent of the mutable context.
 using LagoVista.Relational.DataContexts;
 using Microsoft.EntityFrameworkCore;
