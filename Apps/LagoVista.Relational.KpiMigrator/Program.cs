@@ -124,7 +124,7 @@ foreach (var migration in pending)
 if (action == "status")
 {
     // A matching EF history row alone is not proof that the schema is usable.
-    // When CURRENT, independently probe every mapped semantic table and the view.
+    // When CURRENT, independently probe all three KPI tables and both hypertables.
     // Incomplete targets stay BEHIND without attempting queries against objects
     // that the pending migrations have not created yet.
     if (pending.Length == 0)
@@ -149,26 +149,41 @@ if (!finalApplied.SequenceEqual(known, StringComparer.Ordinal))
 
 await VerifyKpiSchemaAsync(context);
 // Build Server V2 consumes this exact verification receipt; do not change its wording.
-Console.WriteLine($"VERIFIED: schema revision {known[^1]} and two KPI tables and TimescaleDB hypertable.");
+Console.WriteLine($"VERIFIED: schema revision {known[^1]} with metrics_definition and both metrics hypertables.");
 
 static async Task VerifyKpiSchemaAsync(KpiPostgresMigrationContext context)
 {
+    await context.MetricDefinitions.AsNoTracking().Take(1).ToListAsync();
     await context.Metrics.AsNoTracking().Take(1).ToListAsync();
-    await context.MetricsDefinitions.AsNoTracking().Take(1).ToListAsync();
+    await context.MetricsRollups.AsNoTracking().Take(1).ToListAsync();
     await using var connection = new NpgsqlConnection(context.Database.GetConnectionString());
     await connection.OpenAsync();
     await using var command = new NpgsqlCommand("""
-        SELECT EXISTS (
-            SELECT 1 FROM timescaledb_information.hypertables
-            WHERE hypertable_schema = 'public' AND hypertable_name = 'metrics'
-        ) AND to_regclass('public.metrics_definition') IS NOT NULL
+        SELECT
+            EXISTS (
+                SELECT 1 FROM timescaledb_information.hypertables
+                WHERE hypertable_schema = 'public' AND hypertable_name = 'metrics'
+            )
+            AND EXISTS (
+                SELECT 1 FROM timescaledb_information.hypertables
+                WHERE hypertable_schema = 'public' AND hypertable_name = 'metrics_rollup'
+            )
+            AND to_regclass('public.metrics_definition') IS NOT NULL
+            AND (
+                SELECT data_type = 'jsonb' FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'metrics' AND column_name = 'dimensions'
+            )
+            AND (
+                SELECT data_type = 'jsonb' FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'metrics_rollup' AND column_name = 'dimensions'
+            )
         """, connection);
     if (await command.ExecuteScalarAsync() is not true)
-        throw new InvalidOperationException("KPI hypertable or definitions table is missing.");
-    await using var bucket = new NpgsqlCommand("SELECT time_bucket('1 day', CURRENT_TIMESTAMP)", connection);
+        throw new InvalidOperationException("KPI definition table or one of the two TimescaleDB hypertables is missing or incorrectly mapped.");
+    await using var bucket = new NpgsqlCommand("SELECT time_bucket('1 hour', CURRENT_TIMESTAMP)", connection);
     if (await bucket.ExecuteScalarAsync() is null)
         throw new InvalidOperationException("TimescaleDB time_bucket verification failed.");
-    Console.WriteLine("SCHEMA_VERIFICATION: PASS; two KPI tables and TimescaleDB hypertable queryable.");
+    Console.WriteLine("SCHEMA_VERIFICATION: PASS; metrics_definition plus metrics and metrics_rollup hypertables are queryable.");
 }
 
 static async Task<bool> ContainsExistingKpiTablesAsync(string connectionString)
@@ -176,7 +191,7 @@ static async Task<bool> ContainsExistingKpiTablesAsync(string connectionString)
     await using var connection = new NpgsqlConnection(connectionString);
     await connection.OpenAsync();
     await using var cmd = new NpgsqlCommand(
-        "SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('metrics','metrics_definition'))",
+        "SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('metrics','metrics_rollup','metrics_definition'))",
         connection);
     return (bool)(await cmd.ExecuteScalarAsync() ?? false);
 }

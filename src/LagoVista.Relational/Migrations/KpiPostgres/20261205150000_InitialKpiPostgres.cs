@@ -12,74 +12,61 @@ public sealed class InitialKpiPostgres : Migration
     {
         migrationBuilder.Sql("""
             CREATE EXTENSION IF NOT EXISTS timescaledb;
-            CREATE TABLE public.metrics (
-                "time" timestamp with time zone NOT NULL,
-                metric text NOT NULL,
-                metricid text NOT NULL,
-                span character(1) NOT NULL,
-                orgid text NOT NULL,
-                org text NOT NULL,
-                userid text,
-                username text,
-                categoryid text,
-                category text,
-                attr1id text,
-                attr1 text,
-                attr2id text,
-                attr2 text,
-                attr3id text,
-                attr3 text,
-                attr4id text,
-                attr4 text,
-                attr5id text,
-                attr5 text,
-                attr6id text,
-                attr6 text,
-                attr7id text,
-                attr7 text,
-                attr8id text,
-                attr8 text,
-                value double precision NOT NULL
-            );
-            SELECT create_hypertable('public.metrics', 'time');
-            CREATE INDEX ix_metrics_metricid_time ON public.metrics (metricid, "time" DESC);
+
             CREATE TABLE public.metrics_definition (
-                id character(32) NOT NULL,
+                metric text NOT NULL,
                 name text NOT NULL,
-                summary text NOT NULL,
-                help text NOT NULL,
-                description text NOT NULL,
-                key text NOT NULL,
-                icon text NOT NULL,
-                categoryid text NOT NULL,
-                categorykey text NOT NULL,
-                categoryname text NOT NULL,
-                attr1name text,
-                attr1key text,
-                attr2name text,
-                attr2key text,
-                attr3name text,
-                attr3key text,
-                attr4name text,
-                attr4key text,
-                attr5name text,
-                attr5key text,
-                attr6name text,
-                attr6key text,
-                attr7name text,
-                attr7key text,
-                attr8name text,
-                attr8key text,
-                readonly boolean NOT NULL,
-                CONSTRAINT pk_metrics_definition PRIMARY KEY (id)
+                description text NOT NULL DEFAULT '',
+                category text NULL,
+                dimensions jsonb NOT NULL DEFAULT '[]'::jsonb,
+                CONSTRAINT pk_metrics_definition PRIMARY KEY (metric)
             );
+            CREATE INDEX ix_metrics_definition_category
+                ON public.metrics_definition (category);
+
+            CREATE TABLE public.metrics (
+                timestamp timestamp with time zone NOT NULL,
+                event_id text NOT NULL,
+                organization_id text NOT NULL,
+                metric text NOT NULL,
+                dimensions jsonb NOT NULL DEFAULT '{}'::jsonb,
+                rolled_up_at timestamp with time zone NULL,
+                CONSTRAINT pk_metrics PRIMARY KEY (timestamp, event_id)
+            );
+            SELECT create_hypertable('public.metrics', 'timestamp', if_not_exists => TRUE);
+            CREATE INDEX ix_metrics_org_metric_timestamp
+                ON public.metrics (organization_id, metric, timestamp DESC);
+            CREATE INDEX ix_metrics_unrolled_timestamp
+                ON public.metrics (timestamp)
+                WHERE rolled_up_at IS NULL;
+            CREATE INDEX ix_metrics_dimensions
+                ON public.metrics USING GIN (dimensions);
+
+            CREATE TABLE public.metrics_rollup (
+                bucket_start timestamp with time zone NOT NULL,
+                organization_id text NOT NULL,
+                metric text NOT NULL,
+                dimensions jsonb NOT NULL DEFAULT '{}'::jsonb,
+                count bigint NOT NULL DEFAULT 0,
+                CONSTRAINT pk_metrics_rollup
+                    PRIMARY KEY (bucket_start, organization_id, metric, dimensions),
+                CONSTRAINT ck_metrics_rollup_count_nonnegative CHECK (count >= 0)
+            );
+            SELECT create_hypertable('public.metrics_rollup', 'bucket_start', if_not_exists => TRUE);
+            CREATE INDEX ix_metrics_rollup_org_metric_bucket
+                ON public.metrics_rollup (organization_id, metric, bucket_start DESC);
+            CREATE INDEX ix_metrics_rollup_dimensions
+                ON public.metrics_rollup USING GIN (dimensions);
             """);
     }
 
     protected override void Down(MigrationBuilder migrationBuilder)
     {
-        migrationBuilder.DropTable("metrics_definition", "public");
-        migrationBuilder.DropTable("metrics", "public");
-        // The extension can be shared by other objects; never remove it here.
+        migrationBuilder.Sql("""
+            DROP TABLE IF EXISTS public.metrics_rollup;
+            DROP TABLE IF EXISTS public.metrics;
+            DROP TABLE IF EXISTS public.metrics_definition;
+            """);
+        // TimescaleDB is shared infrastructure; the migration never removes its extension.
     }
 }

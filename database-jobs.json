@@ -26,10 +26,41 @@
           "configurationTargetKey": "test"
         }
       ],
-      "actions": [
-        "status",
-        "apply"
+      "actions": ["status", "apply"],
+      "serverProvider": "postgresql",
+      "convergence": {
+        "targetRevision": "latest-embedded-ef-migration",
+        "databaseBootstrap": "create-if-missing",
+        "repeatExecution": "no-op-when-current",
+        "unknownHistory": "fail-closed"
+      },
+      "configurationAppKey": "db-migrator"
+    },
+    {
+      "id": "kpi-schema-migrator",
+      "kind": "ef-schema-migration",
+      "description": "PostgreSQL KPI metrics schema: definitions, raw events and hourly rollups",
+      "project": "Apps/LagoVista.Relational.KpiMigrator/LagoVista.Relational.KpiMigrator.csproj",
+      "dockerfile": "Apps/LagoVista.Relational.KpiMigrator/Dockerfile",
+      "buildContext": "Apps/LagoVista.Relational.KpiMigrator",
+      "imageRepository": "nuviot/kpi-schema-migrator",
+      "migrationContext": "LagoVista.Relational.DataContexts.KpiPostgresMigrationContext",
+      "migrationsPath": "src/LagoVista.Relational/Migrations/KpiPostgres",
+      "logicalTargets": [
+        {
+          "id": "kpi-dev",
+          "database": "kpi_metrics_dev",
+          "role": "dev",
+          "configurationTargetKey": "dev"
+        },
+        {
+          "id": "kpi-test",
+          "database": "kpi_metrics_test",
+          "role": "test",
+          "configurationTargetKey": "test"
+        }
       ],
+      "actions": ["status", "apply"],
       "serverProvider": "postgresql",
       "convergence": {
         "targetRevision": "latest-embedded-ef-migration",
