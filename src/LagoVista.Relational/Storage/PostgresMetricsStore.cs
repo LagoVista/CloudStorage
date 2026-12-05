@@ -360,9 +360,9 @@ WHERE rolled_up_at IS NULL
             NpgsqlConnection connection, string metric, CancellationToken cancellationToken, NpgsqlTransaction transaction = null)
         {
             var sql = $@"
-SELECT id, metric, name, description, category, dimensions::text
+SELECT id, metric, name, summary, help, icon, description, category, category_name, is_read_only, dimensions::text
 FROM {_definitionsTable}
-WHERE metric = @metric
+WHERE metric = @metric OR id = @metric
 LIMIT 1;";
             await using var command = new NpgsqlCommand(sql, connection, transaction);
             command.Parameters.AddWithValue("metric", metric.Trim());
