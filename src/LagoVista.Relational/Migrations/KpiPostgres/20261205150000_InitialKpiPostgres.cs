@@ -35,7 +35,7 @@ public sealed class InitialKpiPostgres : Migration
             );
             SELECT create_hypertable('public.metrics', 'timestamp', if_not_exists => TRUE);
             CREATE INDEX ix_metrics_org_metric_timestamp
-                ON public.metrics (organization_id, metric, timestamp DESC);
+                ON public.metrics (organization_id, metric, timestamp);
             CREATE INDEX ix_metrics_unrolled_timestamp
                 ON public.metrics (timestamp)
                 WHERE rolled_up_at IS NULL;
@@ -54,7 +54,7 @@ public sealed class InitialKpiPostgres : Migration
             );
             SELECT create_hypertable('public.metrics_rollup', 'bucket_start', if_not_exists => TRUE);
             CREATE INDEX ix_metrics_rollup_org_metric_bucket
-                ON public.metrics_rollup (organization_id, metric, bucket_start DESC);
+                ON public.metrics_rollup (organization_id, metric, bucket_start);
             CREATE INDEX ix_metrics_rollup_dimensions
                 ON public.metrics_rollup USING GIN (dimensions);
             """);

@@ -23,7 +23,7 @@ public sealed class KpiPostgresMigrationContext(DbContextOptions<KpiPostgresMigr
             entity.HasKey(record => record.Metric).HasName("pk_metrics_definition");
             entity.Property(record => record.Metric).HasColumnName("metric").HasColumnType("text").IsRequired();
             entity.Property(record => record.Name).HasColumnName("name").HasColumnType("text").IsRequired();
-            entity.Property(record => record.Description).HasColumnName("description").HasColumnType("text").IsRequired();
+            entity.Property(record => record.Description).HasColumnName("description").HasColumnType("text").HasDefaultValue("").IsRequired();
             entity.Property(record => record.Category).HasColumnName("category").HasColumnType("text");
             entity.Property(record => record.DimensionsJson).HasColumnName("dimensions").HasColumnType("jsonb").HasDefaultValueSql("'[]'::jsonb").IsRequired();
             entity.HasIndex(record => record.Category).HasDatabaseName("ix_metrics_definition_category");
@@ -75,7 +75,7 @@ public sealed class KpiMetricDefinitionEntity
     public string Metric { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string Description { get; set; } = string.Empty;
-    public string? Category { get; set; }
+    public string Category { get; set; }
     /// <summary>JSON array describing dimension keys, labels, scalar types, and reporting capabilities.</summary>
     public string DimensionsJson { get; set; } = "[]";
 }

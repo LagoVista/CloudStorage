@@ -19,7 +19,7 @@ public sealed class KpiPostgresMigrationContextModelSnapshot : ModelSnapshot
         {
             entity.Property<string>("Metric").HasColumnName("metric").HasColumnType("text");
             entity.Property<string>("Name").HasColumnName("name").HasColumnType("text");
-            entity.Property<string>("Description").HasColumnName("description").HasColumnType("text");
+            entity.Property<string>("Description").HasColumnName("description").HasColumnType("text").HasDefaultValue("");
             entity.Property<string>("Category").HasColumnName("category").HasColumnType("text");
             entity.Property<string>("DimensionsJson").HasColumnName("dimensions").HasColumnType("jsonb").HasDefaultValueSql("'[]'::jsonb");
             entity.HasKey("Metric").HasName("pk_metrics_definition");
