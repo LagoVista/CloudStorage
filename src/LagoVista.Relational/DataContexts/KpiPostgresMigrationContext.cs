@@ -82,8 +82,13 @@ public sealed class KpiMetricDefinitionEntity
     public string Id { get; set; } = string.Empty;
     public string Metric { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
+    public string Summary { get; set; } = string.Empty;
+    public string Help { get; set; } = string.Empty;
+    public string Icon { get; set; } = "icon-pz-stock-1";
     public string Description { get; set; } = string.Empty;
     public string Category { get; set; }
+    public string CategoryName { get; set; }
+    public bool IsReadOnly { get; set; }
     /// <summary>JSON array describing dimension keys, labels, scalar types, and reporting capabilities.</summary>
     public string DimensionsJson { get; set; } = "[]";
 }
