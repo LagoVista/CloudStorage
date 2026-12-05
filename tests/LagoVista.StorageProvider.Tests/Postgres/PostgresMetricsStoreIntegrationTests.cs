@@ -34,7 +34,7 @@ namespace LagoVista.StorageProvider.Tests.Postgres
             Assert.AreEqual(definition.Name, byKey.Name);
             Assert.AreEqual(definition.Description, byKey.Description);
             Assert.AreEqual(definition.Category, byKey.Category);
-            Assert.AreEqual(6, byKey.Dimensions.Count);
+            Assert.AreEqual(7, byKey.Dimensions.Count);
             Assert.AreEqual(MetricDimensionValueType.Number, byKey.Dimensions.Single(dimension => dimension.Key == "attempt").ValueType);
             Assert.IsFalse(byKey.Dimensions.Single(dimension => dimension.Key == "executionId").Groupable);
 
