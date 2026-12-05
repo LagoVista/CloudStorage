@@ -34,7 +34,6 @@ namespace LagoVista.CloudStorage.Storage
             if (!Enum.IsDefined(typeof(MetricDimensionValueType), valueType)) throw new ArgumentOutOfRangeException(nameof(valueType));
 
             Key = key.Trim();
-            Id = String.IsNullOrWhiteSpace(id) ? Key : id.Trim();
             Name = name.Trim();
             ValueType = valueType;
             Filterable = filterable;
@@ -76,6 +75,7 @@ namespace LagoVista.CloudStorage.Storage
             if (String.IsNullOrWhiteSpace(name)) throw new ArgumentNullException(nameof(name));
 
             Key = key.Trim();
+            Id = String.IsNullOrWhiteSpace(id) ? Key : id.Trim();
             Name = name.Trim();
             Description = description ?? String.Empty;
             Category = String.IsNullOrWhiteSpace(category) ? null : category.Trim();
