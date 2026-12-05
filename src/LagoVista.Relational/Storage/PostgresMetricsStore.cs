@@ -430,7 +430,8 @@ WHERE timestamp = @timestamp AND event_id = @event_id;";
 
         private static string SerializeDimensions(IReadOnlyDictionary<string, object> dimensions)
         {
-            var ordered = new SortedDictionary<string, object>(dimensions, StringComparer.Ordinal);
+            var ordered = new SortedDictionary<string, object>(StringComparer.Ordinal);
+            foreach (var dimension in dimensions) ordered.Add(dimension.Key, dimension.Value);
             return JsonConvert.SerializeObject(ordered);
         }
 
