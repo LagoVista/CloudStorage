@@ -14,12 +14,14 @@ public sealed class InitialKpiPostgres : Migration
             CREATE EXTENSION IF NOT EXISTS timescaledb;
 
             CREATE TABLE public.metrics_definition (
+                id text NOT NULL,
                 metric text NOT NULL,
                 name text NOT NULL,
                 description text NOT NULL DEFAULT '',
                 category text NULL,
                 dimensions jsonb NOT NULL DEFAULT '[]'::jsonb,
-                CONSTRAINT pk_metrics_definition PRIMARY KEY (metric)
+                CONSTRAINT pk_metrics_definition PRIMARY KEY (metric),
+                CONSTRAINT ux_metrics_definition_id UNIQUE (id)
             );
             CREATE INDEX ix_metrics_definition_category
                 ON public.metrics_definition (category);

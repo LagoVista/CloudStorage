@@ -50,9 +50,10 @@ namespace LagoVista.Relational.Storage
             }));
 
             var sql = $@"
-INSERT INTO {_definitionsTable} (metric, name, description, category, dimensions)
-VALUES (@metric, @name, @description, @category, @dimensions)
+INSERT INTO {_definitionsTable} (id, metric, name, description, category, dimensions)
+VALUES (@id, @metric, @name, @description, @category, @dimensions)
 ON CONFLICT (metric) DO UPDATE SET
+    id = EXCLUDED.id,
     name = EXCLUDED.name,
     description = EXCLUDED.description,
     category = EXCLUDED.category,
@@ -60,6 +61,7 @@ ON CONFLICT (metric) DO UPDATE SET
 
             await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
             await using var command = new NpgsqlCommand(sql, connection);
+            command.Parameters.AddWithValue("id", definition.Id);
             command.Parameters.AddWithValue("metric", definition.Key);
             command.Parameters.AddWithValue("name", definition.Name);
             command.Parameters.AddWithValue("description", definition.Description);
@@ -75,6 +77,33 @@ ON CONFLICT (metric) DO UPDATE SET
 
             await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
             return await GetDefinitionAsync(connection, metric, cancellationToken).ConfigureAwait(false);
+        }
+
+
+        public async Task<IReadOnlyList<MetricDefinition>> ListDefinitionsAsync(CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var definitions = new List<MetricDefinition>();
+            await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+            var sql = $@"
+SELECT id, metric, name, description, category, dimensions::text
+FROM {_definitionsTable}
+ORDER BY name, metric;";
+            await using var command = new NpgsqlCommand(sql, connection);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                definitions.Add(ReadDefinition(reader));
+            return definitions.AsReadOnly();
+        }
+
+        public async Task<bool> DeleteDefinitionAsync(string metric, CancellationToken cancellationToken = default)
+        {
+            if (String.IsNullOrWhiteSpace(metric)) throw new ArgumentNullException(nameof(metric));
+            cancellationToken.ThrowIfCancellationRequested();
+            await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+            await using var command = new NpgsqlCommand($"DELETE FROM {_definitionsTable} WHERE metric = @metric;", connection);
+            command.Parameters.AddWithValue("metric", metric.Trim());
+            return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
         }
 
         public async Task RecordAsync(MetricRecord record, CancellationToken cancellationToken = default)
@@ -319,7 +348,7 @@ WHERE rolled_up_at IS NULL
             NpgsqlConnection connection, string metric, CancellationToken cancellationToken, NpgsqlTransaction transaction = null)
         {
             var sql = $@"
-SELECT metric, name, description, category, dimensions::text
+SELECT id, metric, name, description, category, dimensions::text
 FROM {_definitionsTable}
 WHERE metric = @metric
 LIMIT 1;";
@@ -327,8 +356,12 @@ LIMIT 1;";
             command.Parameters.AddWithValue("metric", metric.Trim());
             await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
             if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) return null;
+            return ReadDefinition(reader);
+        }
 
-            var storedDimensions = JsonConvert.DeserializeObject<List<StoredMetricDimension>>(reader.GetString(4))
+        private static MetricDefinition ReadDefinition(NpgsqlDataReader reader)
+        {
+            var storedDimensions = JsonConvert.DeserializeObject<List<StoredMetricDimension>>(reader.GetString(5))
                 ?? new List<StoredMetricDimension>();
             var dimensions = storedDimensions.Select(dimension => new MetricDimensionDefinition(
                 dimension.Key,
@@ -337,11 +370,12 @@ LIMIT 1;";
                 dimension.Filterable,
                 dimension.Groupable));
             return new MetricDefinition(
-                reader.GetString(0),
                 reader.GetString(1),
                 reader.GetString(2),
-                reader.IsDBNull(3) ? null : reader.GetString(3),
-                dimensions);
+                reader.GetString(3),
+                reader.IsDBNull(4) ? null : reader.GetString(4),
+                dimensions,
+                reader.GetString(0));
         }
 
         private async Task InsertEventAsync(

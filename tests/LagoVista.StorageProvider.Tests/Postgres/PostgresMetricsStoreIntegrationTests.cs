@@ -31,10 +31,15 @@ namespace LagoVista.StorageProvider.Tests.Postgres
 
             var byKey = await store.GetDefinitionAsync(definition.Key);
             Assert.IsNotNull(byKey);
+            Assert.AreEqual(definition.Id, byKey.Id);
             Assert.AreEqual(definition.Name, byKey.Name);
             Assert.AreEqual(definition.Description, byKey.Description);
             Assert.AreEqual(definition.Category, byKey.Category);
             Assert.AreEqual(7, byKey.Dimensions.Count);
+            var listed = await store.ListDefinitionsAsync();
+            Assert.IsTrue(listed.Any(item => item.Key == definition.Key));
+            Assert.IsTrue(await store.DeleteDefinitionAsync(definition.Key));
+            Assert.IsNull(await store.GetDefinitionAsync(definition.Key));
             Assert.AreEqual(MetricDimensionValueType.Number, byKey.Dimensions.Single(dimension => dimension.Key == "attempt").ValueType);
             Assert.IsFalse(byKey.Dimensions.Single(dimension => dimension.Key == "executionId").Groupable);
 
@@ -309,6 +314,7 @@ VALUES (@timestamp, @event_id, @organization_id, @metric, @dimensions);";
 CREATE EXTENSION IF NOT EXISTS timescaledb;
 CREATE SCHEMA {quoted};
 CREATE TABLE {quoted}.metrics_definition (
+    id text NOT NULL UNIQUE,
     metric text PRIMARY KEY,
     name text NOT NULL,
     description text NOT NULL DEFAULT '',

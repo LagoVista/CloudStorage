@@ -18,12 +18,14 @@ public sealed class KpiPostgresMigrationContextModelSnapshot : ModelSnapshot
 
         modelBuilder.Entity("LagoVista.Relational.DataContexts.KpiMetricDefinitionEntity", entity =>
         {
+            entity.Property<string>("Id").HasColumnName("id").HasColumnType("text").IsRequired();
             entity.Property<string>("Metric").HasColumnName("metric").HasColumnType("text").IsRequired();
             entity.Property<string>("Name").HasColumnName("name").HasColumnType("text").IsRequired();
             entity.Property<string>("Description").HasColumnName("description").HasColumnType("text").HasDefaultValue("").IsRequired();
             entity.Property<string>("Category").HasColumnName("category").HasColumnType("text");
             entity.Property<string>("DimensionsJson").HasColumnName("dimensions").HasColumnType("jsonb").HasDefaultValueSql("'[]'::jsonb").IsRequired();
             entity.HasKey("Metric").HasName("pk_metrics_definition");
+            entity.HasIndex("Id").IsUnique().HasDatabaseName("ux_metrics_definition_id");
             entity.HasIndex("Category").HasDatabaseName("ix_metrics_definition_category");
             entity.ToTable("metrics_definition", "public");
         });

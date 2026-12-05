@@ -21,6 +21,8 @@ public sealed class KpiPostgresMigrationContext(DbContextOptions<KpiPostgresMigr
         {
             entity.ToTable("metrics_definition", "public");
             entity.HasKey(record => record.Metric).HasName("pk_metrics_definition");
+            entity.Property(record => record.Id).HasColumnName("id").HasColumnType("text").IsRequired();
+            entity.HasIndex(record => record.Id).IsUnique().HasDatabaseName("ux_metrics_definition_id");
             entity.Property(record => record.Metric).HasColumnName("metric").HasColumnType("text").IsRequired();
             entity.Property(record => record.Name).HasColumnName("name").HasColumnType("text").IsRequired();
             entity.Property(record => record.Description).HasColumnName("description").HasColumnType("text").HasDefaultValue("").IsRequired();
@@ -72,6 +74,7 @@ public sealed class KpiPostgresMigrationContext(DbContextOptions<KpiPostgresMigr
 /// <summary>Reporting metadata for a metric and its supported dimensions.</summary>
 public sealed class KpiMetricDefinitionEntity
 {
+    public string Id { get; set; } = string.Empty;
     public string Metric { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string Description { get; set; } = string.Empty;

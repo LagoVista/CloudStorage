@@ -9,6 +9,13 @@ namespace LagoVista.StorageProvider.Tests.Postgres
     public class PostgresMetricsStoreUnitTests
     {
         [TestMethod]
+        public void MetricDefinition_DefaultsIdToStableMetricKey()
+        {
+            var definition = new MetricDefinition("build.completed", "Build Completed");
+            Assert.AreEqual("build.completed", definition.Id);
+        }
+
+        [TestMethod]
         public void MetricDefinition_RejectsDuplicateDimensionKeys()
         {
             Assert.ThrowsException<ArgumentException>(() => new MetricDefinition(
