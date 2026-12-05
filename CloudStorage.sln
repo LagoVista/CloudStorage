@@ -36,12 +36,18 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "StorageMigration.Tests", "t
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LagoVista.Relational.SemanticMigrator", "Apps\LagoVista.Relational.SemanticMigrator\LagoVista.Relational.SemanticMigrator.csproj", "{149267AD-C8FA-4BFA-9D55-1F1597D18E27}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LagoVista.Relational.KpiMigrator", "Apps\LagoVista.Relational.KpiMigrator\LagoVista.Relational.KpiMigrator.csproj", "{62750BEF-2E56-4D43-9A6B-F3C14DA57F11}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
 		Release|Any CPU = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{62750BEF-2E56-4D43-9A6B-F3C14DA57F11}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{62750BEF-2E56-4D43-9A6B-F3C14DA57F11}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{62750BEF-2E56-4D43-9A6B-F3C14DA57F11}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{62750BEF-2E56-4D43-9A6B-F3C14DA57F11}.Release|Any CPU.Build.0 = Release|Any CPU
 		{F455BE4A-2F7F-436C-989E-66920E27E541}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
 		{F455BE4A-2F7F-436C-989E-66920E27E541}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{F455BE4A-2F7F-436C-989E-66920E27E541}.Release|Any CPU.ActiveCfg = Release|Any CPU
