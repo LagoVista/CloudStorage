@@ -69,7 +69,12 @@ namespace LagoVista.CloudStorage.Storage
             string description = "",
             string category = null,
             IEnumerable<MetricDimensionDefinition> dimensions = null,
-            string id = null)
+            string id = null,
+            string summary = null,
+            string help = null,
+            string icon = null,
+            string categoryName = null,
+            bool isReadOnly = false)
         {
             if (String.IsNullOrWhiteSpace(key)) throw new ArgumentNullException(nameof(key));
             if (String.IsNullOrWhiteSpace(name)) throw new ArgumentNullException(nameof(name));
@@ -78,7 +83,12 @@ namespace LagoVista.CloudStorage.Storage
             Id = String.IsNullOrWhiteSpace(id) ? Key : id.Trim();
             Name = name.Trim();
             Description = description ?? String.Empty;
+            Summary = String.IsNullOrWhiteSpace(summary) ? Name : summary.Trim();
+            Help = help ?? String.Empty;
+            Icon = String.IsNullOrWhiteSpace(icon) ? "icon-pz-stock-1" : icon.Trim();
             Category = String.IsNullOrWhiteSpace(category) ? null : category.Trim();
+            CategoryName = String.IsNullOrWhiteSpace(categoryName) ? Category : categoryName.Trim();
+            IsReadOnly = isReadOnly;
 
             var items = (dimensions ?? Array.Empty<MetricDimensionDefinition>()).ToList();
             if (items.Any(item => item == null)) throw new ArgumentException("Metric dimensions cannot contain null entries.", nameof(dimensions));
@@ -92,7 +102,12 @@ namespace LagoVista.CloudStorage.Storage
         public string Key { get; }
         public string Name { get; }
         public string Description { get; }
+        public string Summary { get; }
+        public string Help { get; }
+        public string Icon { get; }
         public string Category { get; }
+        public string CategoryName { get; }
+        public bool IsReadOnly { get; }
         public IReadOnlyList<MetricDimensionDefinition> Dimensions { get; }
     }
 

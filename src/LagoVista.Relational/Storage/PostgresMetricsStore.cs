@@ -50,13 +50,20 @@ namespace LagoVista.Relational.Storage
             }));
 
             var sql = $@"
-INSERT INTO {_definitionsTable} (id, metric, name, description, category, dimensions)
-VALUES (@id, @metric, @name, @description, @category, @dimensions)
+INSERT INTO {_definitionsTable}
+    (id, metric, name, summary, help, icon, description, category, category_name, is_read_only, dimensions)
+VALUES
+    (@id, @metric, @name, @summary, @help, @icon, @description, @category, @category_name, @is_read_only, @dimensions)
 ON CONFLICT (metric) DO UPDATE SET
     id = EXCLUDED.id,
     name = EXCLUDED.name,
+    summary = EXCLUDED.summary,
+    help = EXCLUDED.help,
+    icon = EXCLUDED.icon,
     description = EXCLUDED.description,
     category = EXCLUDED.category,
+    category_name = EXCLUDED.category_name,
+    is_read_only = EXCLUDED.is_read_only,
     dimensions = EXCLUDED.dimensions;";
 
             await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
@@ -64,8 +71,13 @@ ON CONFLICT (metric) DO UPDATE SET
             command.Parameters.AddWithValue("id", definition.Id);
             command.Parameters.AddWithValue("metric", definition.Key);
             command.Parameters.AddWithValue("name", definition.Name);
+            command.Parameters.AddWithValue("summary", definition.Summary);
+            command.Parameters.AddWithValue("help", definition.Help);
+            command.Parameters.AddWithValue("icon", definition.Icon);
             command.Parameters.AddWithValue("description", definition.Description);
             command.Parameters.AddWithValue("category", (object)definition.Category ?? DBNull.Value);
+            command.Parameters.AddWithValue("category_name", (object)definition.CategoryName ?? DBNull.Value);
+            command.Parameters.AddWithValue("is_read_only", definition.IsReadOnly);
             command.Parameters.Add(new NpgsqlParameter("dimensions", NpgsqlDbType.Jsonb) { Value = dimensionsJson });
             await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
@@ -86,7 +98,7 @@ ON CONFLICT (metric) DO UPDATE SET
             var definitions = new List<MetricDefinition>();
             await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
             var sql = $@"
-SELECT id, metric, name, description, category, dimensions::text
+SELECT id, metric, name, summary, help, icon, description, category, category_name, is_read_only, dimensions::text
 FROM {_definitionsTable}
 ORDER BY name, metric;";
             await using var command = new NpgsqlCommand(sql, connection);
@@ -361,7 +373,7 @@ LIMIT 1;";
 
         private static MetricDefinition ReadDefinition(NpgsqlDataReader reader)
         {
-            var storedDimensions = JsonConvert.DeserializeObject<List<StoredMetricDimension>>(reader.GetString(5))
+            var storedDimensions = JsonConvert.DeserializeObject<List<StoredMetricDimension>>(reader.GetString(10))
                 ?? new List<StoredMetricDimension>();
             var dimensions = storedDimensions.Select(dimension => new MetricDimensionDefinition(
                 dimension.Key,
@@ -372,10 +384,15 @@ LIMIT 1;";
             return new MetricDefinition(
                 reader.GetString(1),
                 reader.GetString(2),
-                reader.GetString(3),
-                reader.IsDBNull(4) ? null : reader.GetString(4),
+                reader.GetString(6),
+                reader.IsDBNull(7) ? null : reader.GetString(7),
                 dimensions,
-                reader.GetString(0));
+                id: reader.GetString(0),
+                summary: reader.GetString(3),
+                help: reader.GetString(4),
+                icon: reader.GetString(5),
+                categoryName: reader.IsDBNull(8) ? null : reader.GetString(8),
+                isReadOnly: reader.GetBoolean(9));
         }
 
         private async Task InsertEventAsync(

@@ -33,8 +33,13 @@ namespace LagoVista.StorageProvider.Tests.Postgres
             Assert.IsNotNull(byKey);
             Assert.AreEqual(definition.Id, byKey.Id);
             Assert.AreEqual(definition.Name, byKey.Name);
+            Assert.AreEqual(definition.Summary, byKey.Summary);
+            Assert.AreEqual(definition.Help, byKey.Help);
+            Assert.AreEqual(definition.Icon, byKey.Icon);
             Assert.AreEqual(definition.Description, byKey.Description);
             Assert.AreEqual(definition.Category, byKey.Category);
+            Assert.AreEqual(definition.CategoryName, byKey.CategoryName);
+            Assert.AreEqual(definition.IsReadOnly, byKey.IsReadOnly);
             Assert.AreEqual(7, byKey.Dimensions.Count);
             var listed = await store.ListDefinitionsAsync();
             Assert.IsTrue(listed.Any(item => item.Key == definition.Key));
@@ -232,7 +237,7 @@ namespace LagoVista.StorageProvider.Tests.Postgres
                 new MetricDimensionDefinition("attempt", "Attempt", MetricDimensionValueType.Number),
                 new MetricDimensionDefinition("cached", "Cached", MetricDimensionValueType.Boolean),
                 new MetricDimensionDefinition("executionId", "Execution", groupable: false)
-            });
+            }, summary: "Completed builds", help: "Counts completed builds.", icon: "icon-build", categoryName: "Engineering", isReadOnly: true);
 
         private static MetricRecord CreateRecord(
             string eventId, string organizationId, string metric, DateTimeOffset timestamp,
@@ -317,8 +322,13 @@ CREATE TABLE {quoted}.metrics_definition (
     id text NOT NULL UNIQUE,
     metric text PRIMARY KEY,
     name text NOT NULL,
+    summary text NOT NULL DEFAULT '',
+    help text NOT NULL DEFAULT '',
+    icon text NOT NULL DEFAULT 'icon-pz-stock-1',
     description text NOT NULL DEFAULT '',
     category text,
+    category_name text,
+    is_read_only boolean NOT NULL DEFAULT false,
     dimensions jsonb NOT NULL DEFAULT '[]'::jsonb
 );
 CREATE TABLE {quoted}.metrics (

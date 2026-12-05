@@ -21,8 +21,13 @@ public sealed class KpiPostgresMigrationContextModelSnapshot : ModelSnapshot
             entity.Property<string>("Id").HasColumnName("id").HasColumnType("text").IsRequired();
             entity.Property<string>("Metric").HasColumnName("metric").HasColumnType("text").IsRequired();
             entity.Property<string>("Name").HasColumnName("name").HasColumnType("text").IsRequired();
+            entity.Property<string>("Summary").HasColumnName("summary").HasColumnType("text").HasDefaultValue("").IsRequired();
+            entity.Property<string>("Help").HasColumnName("help").HasColumnType("text").HasDefaultValue("").IsRequired();
+            entity.Property<string>("Icon").HasColumnName("icon").HasColumnType("text").HasDefaultValue("icon-pz-stock-1").IsRequired();
             entity.Property<string>("Description").HasColumnName("description").HasColumnType("text").HasDefaultValue("").IsRequired();
             entity.Property<string>("Category").HasColumnName("category").HasColumnType("text");
+            entity.Property<string>("CategoryName").HasColumnName("category_name").HasColumnType("text");
+            entity.Property<bool>("IsReadOnly").HasColumnName("is_read_only").HasColumnType("boolean").HasDefaultValue(false);
             entity.Property<string>("DimensionsJson").HasColumnName("dimensions").HasColumnType("jsonb").HasDefaultValueSql("'[]'::jsonb").IsRequired();
             entity.HasKey("Metric").HasName("pk_metrics_definition");
             entity.HasIndex("Id").IsUnique().HasDatabaseName("ux_metrics_definition_id");

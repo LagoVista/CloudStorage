@@ -17,8 +17,13 @@ public sealed class InitialKpiPostgres : Migration
                 id text NOT NULL,
                 metric text NOT NULL,
                 name text NOT NULL,
+                summary text NOT NULL DEFAULT '',
+                help text NOT NULL DEFAULT '',
+                icon text NOT NULL DEFAULT 'icon-pz-stock-1',
                 description text NOT NULL DEFAULT '',
                 category text NULL,
+                category_name text NULL,
+                is_read_only boolean NOT NULL DEFAULT false,
                 dimensions jsonb NOT NULL DEFAULT '[]'::jsonb,
                 CONSTRAINT pk_metrics_definition PRIMARY KEY (metric),
                 CONSTRAINT ux_metrics_definition_id UNIQUE (id)
