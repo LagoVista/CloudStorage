@@ -129,8 +129,8 @@ ON CONFLICT (metric) DO UPDATE SET
             var filterValues = query.Dimensions.ToDictionary(filter => filter.Key, filter => filter.Value, StringComparer.Ordinal);
             var filtersJson = JsonConvert.SerializeObject(filterValues);
             var bucketInterval = GetBucketInterval(query.Bucket);
-            var select = new List<string> { $"time_bucket({bucketInterval}, bucket_start) AS bucket_start" };
-            var groupBy = new List<string> { "bucket_start" };
+            var select = new List<string> { $"time_bucket({bucketInterval}, bucket_start) AS report_bucket" };
+            var groupBy = new List<string> { "report_bucket" };
             for (var index = 0; index < query.GroupByDimensions.Count; index++)
             {
                 select.Add($"dimensions -> @group_key_{index} AS group_value_{index}");
@@ -348,22 +348,35 @@ LIMIT 1;";
             NpgsqlConnection connection, NpgsqlTransaction transaction, MetricRecord record, string metricKey, CancellationToken cancellationToken)
         {
             var dimensionsJson = SerializeDimensions(record.Dimensions);
+            if (record.Timestamp.UtcDateTime <= DateTime.UtcNow.AddHours(-24))
+            {
+                if (await VerifyExistingEventAsync(connection, transaction, record, metricKey, dimensionsJson, cancellationToken).ConfigureAwait(false))
+                    return;
+                throw new InvalidOperationException("A first-seen metric event older than 24 hours cannot be accepted after its raw idempotency record may have expired.");
+            }
+
             var sql = $@"
 INSERT INTO {_eventsTable} (timestamp, event_id, organization_id, metric, dimensions)
 VALUES (@timestamp, @event_id, @organization_id, @metric, @dimensions)
 ON CONFLICT (timestamp, event_id) DO NOTHING;";
 
-            await using (var command = new NpgsqlCommand(sql, connection, transaction))
-            {
-                command.Parameters.AddWithValue("timestamp", record.Timestamp);
-                command.Parameters.AddWithValue("event_id", record.EventId);
-                command.Parameters.AddWithValue("organization_id", record.OrganizationId);
-                command.Parameters.AddWithValue("metric", metricKey);
-                command.Parameters.Add(new NpgsqlParameter("dimensions", NpgsqlDbType.Jsonb) { Value = dimensionsJson });
-                var inserted = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-                if (inserted == 1) return;
-            }
+            await using var command = new NpgsqlCommand(sql, connection, transaction);
+            command.Parameters.AddWithValue("timestamp", record.Timestamp);
+            command.Parameters.AddWithValue("event_id", record.EventId);
+            command.Parameters.AddWithValue("organization_id", record.OrganizationId);
+            command.Parameters.AddWithValue("metric", metricKey);
+            command.Parameters.Add(new NpgsqlParameter("dimensions", NpgsqlDbType.Jsonb) { Value = dimensionsJson });
+            var inserted = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            if (inserted == 1) return;
 
+            if (!await VerifyExistingEventAsync(connection, transaction, record, metricKey, dimensionsJson, cancellationToken).ConfigureAwait(false))
+                throw new InvalidOperationException("Metric event idempotency conflict could not be resolved.");
+        }
+
+        private async Task<bool> VerifyExistingEventAsync(
+            NpgsqlConnection connection, NpgsqlTransaction transaction, MetricRecord record, string metricKey,
+            string dimensionsJson, CancellationToken cancellationToken)
+        {
             var verifySql = $@"
 SELECT organization_id, metric, dimensions = @dimensions
 FROM {_eventsTable}
@@ -373,10 +386,10 @@ WHERE timestamp = @timestamp AND event_id = @event_id;";
             verify.Parameters.AddWithValue("event_id", record.EventId);
             verify.Parameters.Add(new NpgsqlParameter("dimensions", NpgsqlDbType.Jsonb) { Value = dimensionsJson });
             await using var reader = await verify.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-            if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-                throw new InvalidOperationException("Metric event idempotency conflict could not be resolved.");
+            if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) return false;
             if (reader.GetString(0) != record.OrganizationId || reader.GetString(1) != metricKey || !reader.GetBoolean(2))
                 throw new InvalidOperationException($"Metric event '{record.EventId}' was previously recorded with different content.");
+            return true;
         }
 
         private static void ValidateDimensions(MetricDefinition definition, IReadOnlyDictionary<string, object> values, string usage)

@@ -59,7 +59,7 @@ namespace LagoVista.StorageProvider.Tests.Postgres
             var definition = CreateDefinition();
             await store.RegisterDefinitionAsync(definition);
 
-            var start = new DateTimeOffset(2026, 8, 26, 12, 0, 0, TimeSpan.Zero);
+            var start = CurrentUtcHour();
             var first = CreateRecord("event-1", "ORG1", definition.Key, start.AddMinutes(5), "api-host", "success", "east", 1, false);
             var second = CreateRecord("event-2", "ORG1", definition.Key, start.AddMinutes(10), "api-host", "failed", "east", 2, true);
             var third = CreateRecord("event-3", "ORG1", definition.Key, start.AddMinutes(20), "portal-host", "success", "west", 1, false);
@@ -105,6 +105,34 @@ namespace LagoVista.StorageProvider.Tests.Postgres
             AssertDimensionCount(afterLateRollup, "portal-host", 1);
         }
 
+
+        [TestMethod]
+        public async Task DailyReporting_CollapsesDifferentHourlyBuckets()
+        {
+            var settings = CreateSettings();
+            await using var schema = await TestSchema.CreateAsync(settings);
+            using var services = CreateServices(settings);
+            var store = services.GetRequiredService<IMetricsStore>();
+            var definition = CreateDefinition();
+            await store.RegisterDefinitionAsync(definition);
+
+            var start = CurrentUtcHour();
+            await store.RecordBatchAsync(new[]
+            {
+                CreateRecord("daily-1", "ORG1", definition.Key, start.AddMinutes(10), "api-host", "success", "east", 1, false),
+                CreateRecord("daily-2", "ORG1", definition.Key, start.AddHours(1).AddMinutes(10), "api-host", "success", "east", 2, false)
+            });
+            Assert.AreEqual(1, await store.ProcessHourlyRollupsAsync(start.AddHours(1).UtcDateTime, 100));
+
+            var daily = await store.QueryAsync(new MetricQuery(
+                "ORG1", definition.Key, start, start.AddHours(2), MetricBucket.Day,
+                groupByDimensions: new[] { "component" }));
+
+            Assert.AreEqual(1, daily.Values.Count);
+            Assert.AreEqual(2L, daily.Values.Single().Count);
+            Assert.AreEqual("api-host", daily.Values.Single().Dimensions["component"]);
+        }
+
         [TestMethod]
         public async Task ConcurrentRollups_DoNotDoubleCount()
         {
@@ -115,7 +143,7 @@ namespace LagoVista.StorageProvider.Tests.Postgres
             var definition = CreateDefinition();
             await store.RegisterDefinitionAsync(definition);
 
-            var start = new DateTimeOffset(2026, 8, 26, 12, 0, 0, TimeSpan.Zero);
+            var start = CurrentUtcHour();
             var events = Enumerable.Range(0, 50)
                 .Select(index => CreateRecord($"event-{index}", "ORG1", definition.Key, start.AddMinutes(index), "api-host", "success", "east", index, false))
                 .ToArray();
@@ -141,18 +169,24 @@ namespace LagoVista.StorageProvider.Tests.Postgres
             var definition = CreateDefinition();
             await store.RegisterDefinitionAsync(definition);
 
-            var start = new DateTimeOffset(2026, 8, 26, 11, 0, 0, TimeSpan.Zero);
-            await store.RecordAsync(CreateRecord("processed", "ORG1", definition.Key, start.AddMinutes(20), "api-host", "success", "east", 1, false));
-            await store.RecordAsync(CreateRecord("pending", "ORG1", definition.Key, start.AddHours(1).AddMinutes(20), "api-host", "success", "east", 2, false));
+            var oldHour = CurrentUtcHour().AddHours(-27);
+            var processed = CreateRecord("processed", "ORG1", definition.Key, oldHour.AddMinutes(20), "api-host", "success", "east", 1, false);
+            var pending = CreateRecord("pending", "ORG1", definition.Key, oldHour.AddHours(1).AddMinutes(20), "api-host", "success", "east", 2, false);
+            await InsertRawEventAsync(settings, processed);
+            await InsertRawEventAsync(settings, pending);
 
-            Assert.AreEqual(1, await store.ProcessHourlyRollupsAsync(start.AddHours(1).UtcDateTime, 100));
-            Assert.AreEqual(1, await store.PurgeRolledUpDetailsAsync(start.AddHours(3).UtcDateTime, 100));
+            Assert.AreEqual(1, await store.ProcessHourlyRollupsAsync(oldHour.AddHours(1).UtcDateTime, 100));
+            Assert.AreEqual(1, await store.PurgeRolledUpDetailsAsync(DateTime.UtcNow.AddHours(-24), 100));
 
-            var status = await store.GetRollupStatusAsync(start.AddHours(3).UtcDateTime);
+            var status = await store.GetRollupStatusAsync(oldHour.AddHours(2).UtcDateTime);
             Assert.AreEqual(1L, status.PendingEventCount);
 
-            var query = await QueryAsync(store, "ORG1", definition.Key, start, start.AddHours(1), null, new[] { "component" });
+            var query = await QueryAsync(store, "ORG1", definition.Key, oldHour, oldHour.AddHours(1), null, new[] { "component" });
             Assert.AreEqual(1, query.Values.Single().Count);
+
+            await Assert.ThrowsExceptionAsync<InvalidOperationException>(() => store.RecordAsync(processed));
+            var afterRetry = await QueryAsync(store, "ORG1", definition.Key, oldHour, oldHour.AddHours(1), null, new[] { "component" });
+            Assert.AreEqual(1, afterRetry.Values.Single().Count);
         }
 
         [TestMethod]
@@ -165,7 +199,7 @@ namespace LagoVista.StorageProvider.Tests.Postgres
             var definition = CreateDefinition();
             await store.RegisterDefinitionAsync(definition);
 
-            var start = new DateTimeOffset(2026, 8, 26, 12, 0, 0, TimeSpan.Zero);
+            var start = CurrentUtcHour();
             var valid = CreateRecord("valid", "ORG1", definition.Key, start.AddMinutes(5), "api-host", "success", "east", 1, false);
             var invalid = new MetricRecord("invalid", "ORG1", definition.Key, start.AddMinutes(6),
                 new Dictionary<string, object> { ["undeclared"] = "value" });
@@ -219,6 +253,30 @@ namespace LagoVista.StorageProvider.Tests.Postgres
                 item.Dimensions.TryGetValue("component", out var actual) &&
                 String.Equals(actual as string, component, StringComparison.Ordinal));
             Assert.AreEqual(count, value.Count);
+        }
+
+        private static DateTimeOffset CurrentUtcHour()
+        {
+            var now = DateTimeOffset.UtcNow;
+            return new DateTimeOffset(now.Year, now.Month, now.Day, now.Hour, 0, 0, TimeSpan.Zero);
+        }
+
+        private static async Task InsertRawEventAsync(TestMetricsStorageSettings settings, MetricRecord record)
+        {
+            var sql = $@"
+INSERT INTO {QuoteIdentifier(settings.SchemaName)}.metrics (timestamp, event_id, organization_id, metric, dimensions)
+VALUES (@timestamp, @event_id, @organization_id, @metric, @dimensions);";
+            await using var connection = await OpenConnectionAsync(settings);
+            await using var command = new NpgsqlCommand(sql, connection);
+            command.Parameters.AddWithValue("timestamp", record.Timestamp);
+            command.Parameters.AddWithValue("event_id", record.EventId);
+            command.Parameters.AddWithValue("organization_id", record.OrganizationId);
+            command.Parameters.AddWithValue("metric", record.Metric);
+            command.Parameters.Add(new NpgsqlParameter("dimensions", NpgsqlTypes.NpgsqlDbType.Jsonb)
+            {
+                Value = Newtonsoft.Json.JsonConvert.SerializeObject(record.Dimensions)
+            });
+            await command.ExecuteNonQueryAsync();
         }
 
         private static TestMetricsStorageSettings CreateSettings() => new TestMetricsStorageSettings($"metrics_{Guid.NewGuid():N}");
