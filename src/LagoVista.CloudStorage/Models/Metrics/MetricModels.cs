@@ -1,107 +1,138 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Linq;
 
 namespace LagoVista.CloudStorage.Storage
 {
-    public enum MetricAggregate
+    public enum MetricDimensionValueType
     {
-        Count,
-        Sum,
-        Average,
-        Minimum,
-        Maximum,
-        Percentile50,
-        Percentile95
+        String,
+        Number,
+        Boolean
+    }
+
+    public enum MetricBucket
+    {
+        Hour,
+        Day,
+        Week,
+        Month
     }
 
     public sealed class MetricDimensionDefinition
     {
-        public MetricDimensionDefinition(string key, string name, bool queryImportant = false)
+        public MetricDimensionDefinition(
+            string key,
+            string name,
+            MetricDimensionValueType valueType = MetricDimensionValueType.String,
+            bool filterable = true,
+            bool groupable = true)
         {
-            if (String.IsNullOrWhiteSpace(key)) throw new ArgumentNullException(nameof(key));
+            ValidateDimensionKey(key);
             if (String.IsNullOrWhiteSpace(name)) throw new ArgumentNullException(nameof(name));
+            if (!Enum.IsDefined(typeof(MetricDimensionValueType), valueType)) throw new ArgumentOutOfRangeException(nameof(valueType));
 
             Key = key.Trim();
             Name = name.Trim();
-            QueryImportant = queryImportant;
+            ValueType = valueType;
+            Filterable = filterable;
+            Groupable = groupable;
         }
 
         public string Key { get; }
         public string Name { get; }
-        public bool QueryImportant { get; }
+        public MetricDimensionValueType ValueType { get; }
+        public bool Filterable { get; }
+        public bool Groupable { get; }
+
+        internal static void ValidateDimensionKey(string key)
+        {
+            if (String.IsNullOrWhiteSpace(key)) throw new ArgumentNullException(nameof(key));
+            key = key.Trim();
+            if (key.Length > 64 || key[0] < 'a' || key[0] > 'z' ||
+                key.Any(character =>
+                    !((character >= 'a' && character <= 'z') ||
+                      (character >= 'A' && character <= 'Z') ||
+                      (character >= '0' && character <= '9') ||
+                      character == '_')))
+                throw new ArgumentException("Dimension keys must be lower-camel or snake-case identifiers beginning with a lowercase letter.", nameof(key));
+        }
     }
 
     public sealed class MetricDefinition
     {
-        public MetricDefinition(string id, string key, string name, IEnumerable<MetricDimensionDefinition> dimensions = null)
+        public MetricDefinition(
+            string key,
+            string name,
+            string description = "",
+            string category = null,
+            IEnumerable<MetricDimensionDefinition> dimensions = null)
         {
-            if (String.IsNullOrWhiteSpace(id)) throw new ArgumentNullException(nameof(id));
             if (String.IsNullOrWhiteSpace(key)) throw new ArgumentNullException(nameof(key));
             if (String.IsNullOrWhiteSpace(name)) throw new ArgumentNullException(nameof(name));
 
-            Id = id.Trim();
             Key = key.Trim();
             Name = name.Trim();
-            Dimensions = (dimensions ?? Array.Empty<MetricDimensionDefinition>())
-                .GroupBy(dimension => dimension.Key, StringComparer.OrdinalIgnoreCase)
-                .Select(group => group.First())
-                .ToList()
-                .AsReadOnly();
+            Description = description ?? String.Empty;
+            Category = String.IsNullOrWhiteSpace(category) ? null : category.Trim();
+
+            var items = (dimensions ?? Array.Empty<MetricDimensionDefinition>()).ToList();
+            if (items.Any(item => item == null)) throw new ArgumentException("Metric dimensions cannot contain null entries.", nameof(dimensions));
+            if (items.GroupBy(item => item.Key, StringComparer.OrdinalIgnoreCase).Any(group => group.Count() > 1))
+                throw new ArgumentException("Metric dimension keys must be unique.", nameof(dimensions));
+
+            Dimensions = items.AsReadOnly();
         }
 
-        public string Id { get; }
         public string Key { get; }
         public string Name { get; }
+        public string Description { get; }
+        public string Category { get; }
         public IReadOnlyList<MetricDimensionDefinition> Dimensions { get; }
     }
 
+    /// <summary>One occurrence. Producers must reuse both EventId and Timestamp when retrying.</summary>
     public sealed class MetricRecord
     {
         public MetricRecord(
-            string id,
+            string eventId,
             string organizationId,
-            string organization,
             string metric,
-            DateTime timestamp,
-            double value,
-            IReadOnlyDictionary<string, string> dimensions = null)
+            DateTimeOffset timestamp,
+            IReadOnlyDictionary<string, object> dimensions = null)
         {
-            if (String.IsNullOrWhiteSpace(id)) throw new ArgumentNullException(nameof(id));
+            if (String.IsNullOrWhiteSpace(eventId)) throw new ArgumentNullException(nameof(eventId));
             if (String.IsNullOrWhiteSpace(organizationId)) throw new ArgumentNullException(nameof(organizationId));
-            if (String.IsNullOrWhiteSpace(organization)) throw new ArgumentNullException(nameof(organization));
             if (String.IsNullOrWhiteSpace(metric)) throw new ArgumentNullException(nameof(metric));
 
-            Id = id.Trim();
+            EventId = eventId.Trim();
             OrganizationId = organizationId.Trim();
-            Organization = organization.Trim();
             Metric = metric.Trim();
-            Timestamp = NormalizeUtc(timestamp);
-            Value = value;
-            Dimensions = dimensions ?? new Dictionary<string, string>();
+            Timestamp = timestamp.ToUniversalTime();
+
+            var values = new Dictionary<string, object>(StringComparer.Ordinal);
+            foreach (var dimension in dimensions ?? new Dictionary<string, object>())
+            {
+                MetricDimensionDefinition.ValidateDimensionKey(dimension.Key);
+                if (dimension.Value == null) throw new ArgumentException($"Dimension '{dimension.Key}' cannot be null.", nameof(dimensions));
+                values.Add(dimension.Key, dimension.Value);
+            }
+            Dimensions = new ReadOnlyDictionary<string, object>(values);
         }
 
-        public string Id { get; }
+        public string EventId { get; }
         public string OrganizationId { get; }
-        public string Organization { get; }
         public string Metric { get; }
-        public DateTime Timestamp { get; }
-        public double Value { get; }
-        public IReadOnlyDictionary<string, string> Dimensions { get; }
-
-        private static DateTime NormalizeUtc(DateTime value)
-        {
-            if (value.Kind == DateTimeKind.Utc) return value;
-            if (value.Kind == DateTimeKind.Unspecified) return DateTime.SpecifyKind(value, DateTimeKind.Utc);
-            return value.ToUniversalTime();
-        }
+        public DateTimeOffset Timestamp { get; }
+        public IReadOnlyDictionary<string, object> Dimensions { get; }
     }
 
     public sealed class MetricDimensionFilter
     {
-        public MetricDimensionFilter(string key, string value)
+        public MetricDimensionFilter(string key, object value)
         {
-            if (String.IsNullOrWhiteSpace(key)) throw new ArgumentNullException(nameof(key));
+            MetricDimensionDefinition.ValidateDimensionKey(key);
             if (value == null) throw new ArgumentNullException(nameof(value));
 
             Key = key.Trim();
@@ -109,7 +140,7 @@ namespace LagoVista.CloudStorage.Storage
         }
 
         public string Key { get; }
-        public string Value { get; }
+        public object Value { get; }
     }
 
     public sealed class MetricQuery
@@ -117,63 +148,60 @@ namespace LagoVista.CloudStorage.Storage
         public MetricQuery(
             string organizationId,
             string metric,
-            DateTime start,
-            DateTime end,
-            MetricAggregate aggregate = MetricAggregate.Sum,
-            TimeSpan? bucket = null,
+            DateTimeOffset start,
+            DateTimeOffset end,
+            MetricBucket bucket = MetricBucket.Hour,
             IEnumerable<MetricDimensionFilter> dimensions = null,
             IEnumerable<string> groupByDimensions = null)
         {
             if (String.IsNullOrWhiteSpace(organizationId)) throw new ArgumentNullException(nameof(organizationId));
             if (String.IsNullOrWhiteSpace(metric)) throw new ArgumentNullException(nameof(metric));
+            if (!Enum.IsDefined(typeof(MetricBucket), bucket)) throw new ArgumentOutOfRangeException(nameof(bucket));
 
             OrganizationId = organizationId.Trim();
             Metric = metric.Trim();
-            Start = NormalizeUtc(start);
-            End = NormalizeUtc(end);
-            if (Start > End) throw new ArgumentException("Metric query start must be before or equal to end.");
-            if (bucket.HasValue && bucket.Value <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(bucket));
+            Start = start.ToUniversalTime();
+            End = end.ToUniversalTime();
+            if (Start >= End) throw new ArgumentException("Metric query start must be before end.");
+            if (!IsHourBoundary(Start) || !IsHourBoundary(End))
+                throw new ArgumentException("Metric query ranges must align to UTC hour boundaries so persisted hourly counts remain exact.");
 
-            Aggregate = aggregate;
             Bucket = bucket;
             Dimensions = (dimensions ?? Array.Empty<MetricDimensionFilter>()).ToList().AsReadOnly();
-            GroupByDimensions = (groupByDimensions ?? Array.Empty<string>())
-                .Where(key => !String.IsNullOrWhiteSpace(key))
-                .Select(key => key.Trim())
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToList()
-                .AsReadOnly();
+            if (Dimensions.GroupBy(filter => filter.Key, StringComparer.Ordinal).Any(group => group.Count() > 1))
+                throw new ArgumentException("Metric query dimension filters must have unique keys.", nameof(dimensions));
+
+            var groupKeys = (groupByDimensions ?? Array.Empty<string>()).ToList();
+            foreach (var key in groupKeys) MetricDimensionDefinition.ValidateDimensionKey(key);
+            if (groupKeys.Distinct(StringComparer.Ordinal).Count() != groupKeys.Count)
+                throw new ArgumentException("Metric group-by dimensions must be unique.", nameof(groupByDimensions));
+            GroupByDimensions = groupKeys.AsReadOnly();
         }
 
         public string OrganizationId { get; }
         public string Metric { get; }
-        public DateTime Start { get; }
-        public DateTime End { get; }
-        public MetricAggregate Aggregate { get; }
-        public TimeSpan? Bucket { get; }
+        public DateTimeOffset Start { get; }
+        public DateTimeOffset End { get; }
+        public MetricBucket Bucket { get; }
         public IReadOnlyList<MetricDimensionFilter> Dimensions { get; }
         public IReadOnlyList<string> GroupByDimensions { get; }
 
-        private static DateTime NormalizeUtc(DateTime value)
-        {
-            if (value.Kind == DateTimeKind.Utc) return value;
-            if (value.Kind == DateTimeKind.Unspecified) return DateTime.SpecifyKind(value, DateTimeKind.Utc);
-            return value.ToUniversalTime();
-        }
+        private static bool IsHourBoundary(DateTimeOffset value) =>
+            value.UtcDateTime.Ticks % TimeSpan.TicksPerHour == 0;
     }
 
     public sealed class MetricValue
     {
-        public MetricValue(DateTime timestamp, double value, IReadOnlyDictionary<string, string> dimensions = null)
+        public MetricValue(DateTimeOffset timestamp, long count, IReadOnlyDictionary<string, object> dimensions = null)
         {
-            Timestamp = timestamp;
-            Value = value;
-            Dimensions = dimensions ?? new Dictionary<string, string>();
+            Timestamp = timestamp.ToUniversalTime();
+            Count = count;
+            Dimensions = dimensions ?? new ReadOnlyDictionary<string, object>(new Dictionary<string, object>());
         }
 
-        public DateTime Timestamp { get; }
-        public double Value { get; }
-        public IReadOnlyDictionary<string, string> Dimensions { get; }
+        public DateTimeOffset Timestamp { get; }
+        public long Count { get; }
+        public IReadOnlyDictionary<string, object> Dimensions { get; }
     }
 
     public sealed class MetricQueryResult
@@ -184,5 +212,19 @@ namespace LagoVista.CloudStorage.Storage
         }
 
         public IReadOnlyList<MetricValue> Values { get; }
+    }
+
+    public sealed class MetricRollupStatus
+    {
+        public MetricRollupStatus(long pendingEventCount, DateTimeOffset? oldestPendingEventUtc, DateTimeOffset? newestPendingEventUtc)
+        {
+            PendingEventCount = pendingEventCount;
+            OldestPendingEventUtc = oldestPendingEventUtc?.ToUniversalTime();
+            NewestPendingEventUtc = newestPendingEventUtc?.ToUniversalTime();
+        }
+
+        public long PendingEventCount { get; }
+        public DateTimeOffset? OldestPendingEventUtc { get; }
+        public DateTimeOffset? NewestPendingEventUtc { get; }
     }
 }

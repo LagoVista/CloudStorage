@@ -18,116 +18,161 @@ namespace LagoVista.StorageProvider.Tests.Postgres
     public class PostgresMetricsStoreIntegrationTests
     {
         [TestMethod]
-        public async Task DefinitionRegistration_ProvisioningAndDI_SatisfyContract()
+        public async Task DefinitionRegistration_AndBothHypertables_SatisfyContract()
         {
             var settings = CreateSettings();
+            await using var schema = await TestSchema.CreateAsync(settings);
             using var services = CreateServices(settings);
             var store = services.GetRequiredService<IMetricsStore>();
 
             Assert.IsInstanceOfType<PostgresMetricsStore>(store);
-
             var definition = CreateDefinition();
             await store.RegisterDefinitionAsync(definition);
 
-            var byId = await store.GetDefinitionAsync(definition.Id);
             var byKey = await store.GetDefinitionAsync(definition.Key);
-
-            Assert.IsNotNull(byId);
-            Assert.AreEqual(definition.Key, byId.Key);
-            Assert.AreEqual(definition.Name, byId.Name);
-            Assert.AreEqual(2, byId.Dimensions.Count);
-            Assert.IsTrue(byId.Dimensions.Single(dimension => dimension.Key == "region").QueryImportant);
-            Assert.AreEqual(definition.Id, byKey.Id);
+            Assert.IsNotNull(byKey);
+            Assert.AreEqual(definition.Name, byKey.Name);
+            Assert.AreEqual(definition.Description, byKey.Description);
+            Assert.AreEqual(definition.Category, byKey.Category);
+            Assert.AreEqual(6, byKey.Dimensions.Count);
+            Assert.AreEqual(MetricDimensionValueType.Number, byKey.Dimensions.Single(dimension => dimension.Key == "attempt").ValueType);
+            Assert.IsFalse(byKey.Dimensions.Single(dimension => dimension.Key == "executionId").Groupable);
 
             await using var connection = await OpenConnectionAsync(settings);
-            await using var command = new NpgsqlCommand("SELECT EXISTS (SELECT 1 FROM timescaledb_information.hypertables WHERE hypertable_schema = @schema AND hypertable_name = 'metric_records')", connection);
+            await using var command = new NpgsqlCommand("""
+                SELECT
+                    EXISTS (SELECT 1 FROM timescaledb_information.hypertables WHERE hypertable_schema = @schema AND hypertable_name = 'metrics')
+                    AND EXISTS (SELECT 1 FROM timescaledb_information.hypertables WHERE hypertable_schema = @schema AND hypertable_name = 'metrics_rollup')
+                    AND to_regclass(format('%I.%I', @schema, 'metrics_definition')) IS NOT NULL
+                """, connection);
             command.Parameters.AddWithValue("schema", settings.SchemaName);
             Assert.IsTrue(Convert.ToBoolean(await command.ExecuteScalarAsync()));
         }
 
         [TestMethod]
-        public async Task RecordAndBatch_AllAggregatesAndRangeIsolation_SatisfyContract()
+        public async Task Recording_Idempotency_DimensionGrouping_AndLateEvents_SatisfyContract()
         {
             var settings = CreateSettings();
+            await using var schema = await TestSchema.CreateAsync(settings);
             using var services = CreateServices(settings);
             var store = services.GetRequiredService<IMetricsStore>();
             var definition = CreateDefinition();
             await store.RegisterDefinitionAsync(definition);
 
-            var start = new DateTime(2026, 8, 26, 12, 0, 0, DateTimeKind.Utc);
-            await store.RecordAsync(CreateRecord("ORG1", definition.Id, start, 2, "east", "web"));
-            await store.RecordBatchAsync(new[]
-            {
-                CreateRecord("ORG1", definition.Key, start.AddMinutes(1), 4, "east", "api"),
-                CreateRecord("ORG1", definition.Key, start.AddMinutes(2), 8, "west", "web"),
-                CreateRecord("ORG2", definition.Key, start.AddMinutes(1), 100, "east", "web"),
-                CreateRecord("ORG1", definition.Key, start.AddHours(2), 50, "east", "web")
-            });
+            var start = new DateTimeOffset(2026, 8, 26, 12, 0, 0, TimeSpan.Zero);
+            var first = CreateRecord("event-1", "ORG1", definition.Key, start.AddMinutes(5), "api-host", "success", "east", 1, false);
+            var second = CreateRecord("event-2", "ORG1", definition.Key, start.AddMinutes(10), "api-host", "failed", "east", 2, true);
+            var third = CreateRecord("event-3", "ORG1", definition.Key, start.AddMinutes(20), "portal-host", "success", "west", 1, false);
 
-            var end = start.AddMinutes(10);
-            Assert.AreEqual(14d, await QuerySingleValueAsync(store, "ORG1", definition.Id, start, end, MetricAggregate.Sum), 0.0001);
-            Assert.AreEqual(3d, await QuerySingleValueAsync(store, "ORG1", definition.Key, start, end, MetricAggregate.Count), 0.0001);
-            Assert.AreEqual(14d / 3d, await QuerySingleValueAsync(store, "ORG1", definition.Key, start, end, MetricAggregate.Average), 0.0001);
-            Assert.AreEqual(2d, await QuerySingleValueAsync(store, "ORG1", definition.Key, start, end, MetricAggregate.Minimum), 0.0001);
-            Assert.AreEqual(8d, await QuerySingleValueAsync(store, "ORG1", definition.Key, start, end, MetricAggregate.Maximum), 0.0001);
-            Assert.AreEqual(4d, await QuerySingleValueAsync(store, "ORG1", definition.Key, start, end, MetricAggregate.Percentile50), 0.0001);
-            Assert.AreEqual(7.6d, await QuerySingleValueAsync(store, "ORG1", definition.Key, start, end, MetricAggregate.Percentile95), 0.0001);
+            await store.RecordAsync(first);
+            await store.RecordAsync(first); // Exact retry is a no-op.
+            await store.RecordBatchAsync(new[] { second, third });
 
-            var narrow = await store.QueryAsync(new MetricQuery("ORG1", definition.Key, start.AddMinutes(1), start.AddMinutes(2), MetricAggregate.Sum));
-            Assert.AreEqual(12d, narrow.Values.Single().Value, 0.0001);
+            var beforeRollup = await QueryAsync(store, "ORG1", definition.Key, start, start.AddHours(1),
+                new[] { new MetricDimensionFilter("result", "success") }, new[] { "component" });
+            Assert.AreEqual(2, beforeRollup.Values.Count);
+            AssertDimensionCount(beforeRollup, "api-host", 1);
+            AssertDimensionCount(beforeRollup, "portal-host", 1);
+
+            var allBeforeRollup = await QueryAsync(store, "ORG1", definition.Key, start, start.AddHours(1), null, new[] { "component" });
+            AssertDimensionCount(allBeforeRollup, "api-host", 2);
+            AssertDimensionCount(allBeforeRollup, "portal-host", 1);
+
+            var typedFilter = await QueryAsync(store, "ORG1", definition.Key, start, start.AddHours(1),
+                new[] { new MetricDimensionFilter("attempt", 2), new MetricDimensionFilter("cached", true) },
+                new[] { "component" });
+            Assert.AreEqual(1, typedFilter.Values.Count);
+            AssertDimensionCount(typedFilter, "api-host", 1);
+
+            Assert.AreEqual(3, await store.ProcessHourlyRollupsAsync(start.AddHours(1).UtcDateTime, 100));
+            var afterRollup = await QueryAsync(store, "ORG1", definition.Key, start, start.AddHours(1),
+                new[] { new MetricDimensionFilter("result", "success") }, new[] { "component" });
+            AssertDimensionCount(afterRollup, "api-host", 1);
+            AssertDimensionCount(afterRollup, "portal-host", 1);
+
+            var late = CreateRecord("event-4", "ORG1", definition.Key, start.AddMinutes(45), "api-host", "success", "east", 3, false);
+            await store.RecordAsync(late);
+            var withLateEvent = await QueryAsync(store, "ORG1", definition.Key, start, start.AddHours(1),
+                new[] { new MetricDimensionFilter("result", "success") }, new[] { "component" });
+            AssertDimensionCount(withLateEvent, "api-host", 2);
+            AssertDimensionCount(withLateEvent, "portal-host", 1);
+
+            Assert.AreEqual(1, await store.ProcessHourlyRollupsAsync(start.AddHours(1).UtcDateTime, 100));
+            await store.RecordAsync(first); // Retry after rollup must not increment the aggregate.
+            var afterLateRollup = await QueryAsync(store, "ORG1", definition.Key, start, start.AddHours(1),
+                new[] { new MetricDimensionFilter("result", "success") }, new[] { "component" });
+            AssertDimensionCount(afterLateRollup, "api-host", 2);
+            AssertDimensionCount(afterLateRollup, "portal-host", 1);
         }
 
         [TestMethod]
-        public async Task BucketedDimensionFilterAndGrouping_SatisfyContract()
+        public async Task ConcurrentRollups_DoNotDoubleCount()
         {
             var settings = CreateSettings();
+            await using var schema = await TestSchema.CreateAsync(settings);
             using var services = CreateServices(settings);
             var store = services.GetRequiredService<IMetricsStore>();
             var definition = CreateDefinition();
             await store.RegisterDefinitionAsync(definition);
 
-            var start = new DateTime(2026, 8, 26, 12, 0, 0, DateTimeKind.Utc);
-            await store.RecordBatchAsync(new[]
-            {
-                CreateRecord("ORG1", definition.Key, start.AddMinutes(5), 2, "east", "web"),
-                CreateRecord("ORG1", definition.Key, start.AddMinutes(25), 3, "east", "api"),
-                CreateRecord("ORG1", definition.Key, start.AddHours(1).AddMinutes(5), 5, "west", "web"),
-                CreateRecord("ORG1", definition.Key, start.AddHours(1).AddMinutes(10), 7, "east", "web")
-            });
+            var start = new DateTimeOffset(2026, 8, 26, 12, 0, 0, TimeSpan.Zero);
+            var events = Enumerable.Range(0, 50)
+                .Select(index => CreateRecord($"event-{index}", "ORG1", definition.Key, start.AddMinutes(index), "api-host", "success", "east", index, false))
+                .ToArray();
+            await store.RecordBatchAsync(events);
 
-            var query = new MetricQuery("ORG1", definition.Key, start, start.AddHours(2), MetricAggregate.Sum, TimeSpan.FromHours(1), new[] { new MetricDimensionFilter("channel", "web") }, new[] { "region" });
-            var result = await store.QueryAsync(query);
+            var results = await Task.WhenAll(
+                store.ProcessHourlyRollupsAsync(start.AddHours(1).UtcDateTime, 25),
+                store.ProcessHourlyRollupsAsync(start.AddHours(1).UtcDateTime, 25));
+            Assert.AreEqual(50, results.Sum());
 
-            Assert.AreEqual(3, result.Values.Count);
-            AssertMetricValue(result, start, "east", 2);
-            AssertMetricValue(result, start.AddHours(1), "east", 7);
-            AssertMetricValue(result, start.AddHours(1), "west", 5);
+            var query = await QueryAsync(store, "ORG1", definition.Key, start, start.AddHours(1), null, new[] { "component" });
+            Assert.AreEqual(1, query.Values.Count);
+            Assert.AreEqual(50L, query.Values.Single().Count);
         }
 
         [TestMethod]
-        public async Task DefinitionAndDimensionValidation_RejectInvalidWritesAndQueries()
+        public async Task Retention_DeletesOnlyRolledUpEvents_AndLeavesHistoricalCounts()
         {
             var settings = CreateSettings();
+            await using var schema = await TestSchema.CreateAsync(settings);
             using var services = CreateServices(settings);
             var store = services.GetRequiredService<IMetricsStore>();
             var definition = CreateDefinition();
-            var start = new DateTime(2026, 8, 26, 12, 0, 0, DateTimeKind.Utc);
-
-            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => store.RecordAsync(CreateRecord("ORG1", "missing-metric", start, 1, "east", "web")));
-
             await store.RegisterDefinitionAsync(definition);
-            var invalidDimensions = new Dictionary<string, string> { ["rogue"] = "value" };
-            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => store.RecordAsync(new MetricRecord(Guid.NewGuid().ToString("N"), "ORG1", "Organization 1", definition.Key, start, 1, invalidDimensions)));
 
-            var valid = CreateRecord("ORG1", definition.Key, start, 2, "east", "web");
-            var invalid = new MetricRecord(Guid.NewGuid().ToString("N"), "ORG1", "Organization 1", definition.Key, start.AddMinutes(1), 3, invalidDimensions);
-            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => store.RecordBatchAsync(new[] { valid, invalid }));
+            var start = new DateTimeOffset(2026, 8, 26, 11, 0, 0, TimeSpan.Zero);
+            await store.RecordAsync(CreateRecord("processed", "ORG1", definition.Key, start.AddMinutes(20), "api-host", "success", "east", 1, false));
+            await store.RecordAsync(CreateRecord("pending", "ORG1", definition.Key, start.AddHours(1).AddMinutes(20), "api-host", "success", "east", 2, false));
 
-            var countAfterRejectedBatch = await QuerySingleValueAsync(store, "ORG1", definition.Key, start.AddMinutes(-1), start.AddMinutes(2), MetricAggregate.Count);
-            Assert.AreEqual(0d, countAfterRejectedBatch, 0.0001);
+            Assert.AreEqual(1, await store.ProcessHourlyRollupsAsync(start.AddHours(1).UtcDateTime, 100));
+            Assert.AreEqual(1, await store.PurgeRolledUpDetailsAsync(start.AddHours(3).UtcDateTime, 100));
 
-            var invalidQuery = new MetricQuery("ORG1", definition.Key, start, start.AddMinutes(2), dimensions: new[] { new MetricDimensionFilter("rogue", "value") });
-            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => store.QueryAsync(invalidQuery));
+            var status = await store.GetRollupStatusAsync(start.AddHours(3).UtcDateTime);
+            Assert.AreEqual(1L, status.PendingEventCount);
+
+            var query = await QueryAsync(store, "ORG1", definition.Key, start, start.AddHours(1), null, new[] { "component" });
+            Assert.AreEqual(1, query.Values.Single().Count);
+        }
+
+        [TestMethod]
+        public async Task InvalidBatch_IsAtomic_AndUndeclaredDimensionsAreRejected()
+        {
+            var settings = CreateSettings();
+            await using var schema = await TestSchema.CreateAsync(settings);
+            using var services = CreateServices(settings);
+            var store = services.GetRequiredService<IMetricsStore>();
+            var definition = CreateDefinition();
+            await store.RegisterDefinitionAsync(definition);
+
+            var start = new DateTimeOffset(2026, 8, 26, 12, 0, 0, TimeSpan.Zero);
+            var valid = CreateRecord("valid", "ORG1", definition.Key, start.AddMinutes(5), "api-host", "success", "east", 1, false);
+            var invalid = new MetricRecord("invalid", "ORG1", definition.Key, start.AddMinutes(6),
+                new Dictionary<string, object> { ["undeclared"] = "value" });
+
+            await Assert.ThrowsExceptionAsync<InvalidOperationException>(() => store.RecordBatchAsync(new[] { valid, invalid }));
+            var status = await store.GetRollupStatusAsync(start.AddHours(1).UtcDateTime);
+            Assert.AreEqual(0L, status.PendingEventCount);
         }
 
         private static ServiceProvider CreateServices(TestMetricsStorageSettings settings)
@@ -138,40 +183,45 @@ namespace LagoVista.StorageProvider.Tests.Postgres
             return services.BuildServiceProvider();
         }
 
-        private static MetricDefinition CreateDefinition()
-        {
-            return new MetricDefinition(Guid.NewGuid().ToString("N"), $"messages-{Guid.NewGuid():N}", "Messages", new[]
+        private static MetricDefinition CreateDefinition() =>
+            new MetricDefinition("build.completed", "Build Completed", "Completed build events", "Engineering", new[]
             {
-                new MetricDimensionDefinition("region", "Region", queryImportant: true),
-                new MetricDimensionDefinition("channel", "Channel")
+                new MetricDimensionDefinition("component", "Component"),
+                new MetricDimensionDefinition("buildTarget", "Build Target"),
+                new MetricDimensionDefinition("result", "Result"),
+                new MetricDimensionDefinition("region", "Region"),
+                new MetricDimensionDefinition("attempt", "Attempt", MetricDimensionValueType.Number),
+                new MetricDimensionDefinition("cached", "Cached", MetricDimensionValueType.Boolean),
+                new MetricDimensionDefinition("executionId", "Execution", groupable: false)
             });
-        }
 
-        private static MetricRecord CreateRecord(string organizationId, string metric, DateTime timestamp, double value, string region, string channel)
-        {
-            return new MetricRecord(Guid.NewGuid().ToString("N"), organizationId, $"Organization {organizationId}", metric, timestamp, value, new Dictionary<string, string>
+        private static MetricRecord CreateRecord(
+            string eventId, string organizationId, string metric, DateTimeOffset timestamp,
+            string component, string result, string region, int attempt, bool cached) =>
+            new MetricRecord(eventId, organizationId, metric, timestamp, new Dictionary<string, object>
             {
+                ["component"] = component,
+                ["buildTarget"] = "dotnet-app",
+                ["result"] = result,
                 ["region"] = region,
-                ["channel"] = channel
+                ["attempt"] = attempt,
+                ["cached"] = cached
             });
+
+        private static Task<MetricQueryResult> QueryAsync(
+            IMetricsStore store, string organizationId, string metric, DateTimeOffset start, DateTimeOffset end,
+            IEnumerable<MetricDimensionFilter> filters, IEnumerable<string> groupBy) =>
+            store.QueryAsync(new MetricQuery(organizationId, metric, start, end, MetricBucket.Hour, filters, groupBy));
+
+        private static void AssertDimensionCount(MetricQueryResult result, string component, long count)
+        {
+            var value = result.Values.Single(item =>
+                item.Dimensions.TryGetValue("component", out var actual) &&
+                String.Equals(actual as string, component, StringComparison.Ordinal));
+            Assert.AreEqual(count, value.Count);
         }
 
-        private static async Task<double> QuerySingleValueAsync(IMetricsStore store, string organizationId, string metric, DateTime start, DateTime end, MetricAggregate aggregate)
-        {
-            var result = await store.QueryAsync(new MetricQuery(organizationId, metric, start, end, aggregate));
-            return result.Values.Single().Value;
-        }
-
-        private static void AssertMetricValue(MetricQueryResult result, DateTime timestamp, string region, double expectedValue)
-        {
-            var value = result.Values.Single(item => item.Timestamp == timestamp && item.Dimensions.TryGetValue("region", out var actualRegion) && actualRegion == region);
-            Assert.AreEqual(expectedValue, value.Value, 0.0001);
-        }
-
-        private static TestMetricsStorageSettings CreateSettings()
-        {
-            return new TestMetricsStorageSettings($"metrics_{Guid.NewGuid():N}");
-        }
+        private static TestMetricsStorageSettings CreateSettings() => new TestMetricsStorageSettings($"metrics_{Guid.NewGuid():N}");
 
         private static async Task<NpgsqlConnection> OpenConnectionAsync(TestMetricsStorageSettings settings)
         {
@@ -179,26 +229,78 @@ namespace LagoVista.StorageProvider.Tests.Postgres
             {
                 Host = settings.HostName,
                 Port = settings.Port,
+                Database = settings.DatabaseName,
                 Username = settings.UserName,
-                Password = settings.Password,
-                Database = "postgres"
+                Password = settings.Password
             }.ConnectionString);
             await connection.OpenAsync();
             return connection;
         }
 
-        private sealed class TestMetricsStorageSettings : IMetricsStorageSettings
+        private sealed class TestSchema : IAsyncDisposable
         {
-            public TestMetricsStorageSettings(string schemaName)
+            private readonly TestMetricsStorageSettings _settings;
+            private TestSchema(TestMetricsStorageSettings settings) => _settings = settings;
+
+            public static async Task<TestSchema> CreateAsync(TestMetricsStorageSettings settings)
             {
-                SchemaName = schemaName;
+                var schema = new TestSchema(settings);
+                var quoted = QuoteIdentifier(settings.SchemaName);
+                await using var connection = await OpenConnectionAsync(settings);
+                var sql = $@"
+CREATE EXTENSION IF NOT EXISTS timescaledb;
+CREATE SCHEMA {quoted};
+CREATE TABLE {quoted}.metrics_definition (
+    metric text PRIMARY KEY,
+    name text NOT NULL,
+    description text NOT NULL DEFAULT '',
+    category text,
+    dimensions jsonb NOT NULL DEFAULT '[]'::jsonb
+);
+CREATE TABLE {quoted}.metrics (
+    timestamp timestamptz NOT NULL,
+    event_id text NOT NULL,
+    organization_id text NOT NULL,
+    metric text NOT NULL,
+    dimensions jsonb NOT NULL DEFAULT '{{}}'::jsonb,
+    rolled_up_at timestamptz,
+    PRIMARY KEY (timestamp, event_id)
+);
+SELECT create_hypertable(format('%I.%I', @schema_name, 'metrics')::regclass, 'timestamp', if_not_exists => TRUE);
+CREATE TABLE {quoted}.metrics_rollup (
+    bucket_start timestamptz NOT NULL,
+    organization_id text NOT NULL,
+    metric text NOT NULL,
+    dimensions jsonb NOT NULL DEFAULT '{{}}'::jsonb,
+    count bigint NOT NULL DEFAULT 0 CHECK (count >= 0),
+    PRIMARY KEY (bucket_start, organization_id, metric, dimensions)
+);
+SELECT create_hypertable(format('%I.%I', @schema_name, 'metrics_rollup')::regclass, 'bucket_start', if_not_exists => TRUE);";
+                await using var command = new NpgsqlCommand(sql, connection);
+                command.Parameters.AddWithValue("schema_name", settings.SchemaName);
+                await command.ExecuteNonQueryAsync();
+                return schema;
             }
 
+            public async ValueTask DisposeAsync()
+            {
+                await using var connection = await OpenConnectionAsync(_settings);
+                await using var command = new NpgsqlCommand($"DROP SCHEMA IF EXISTS {QuoteIdentifier(_settings.SchemaName)} CASCADE;", connection);
+                await command.ExecuteNonQueryAsync();
+            }
+        }
+
+        private static string QuoteIdentifier(string value) => $"\"{value.Replace("\"", "\"\"")}\"";
+
+        private sealed class TestMetricsStorageSettings : IMetricsStorageSettings
+        {
+            public TestMetricsStorageSettings(string schemaName) => SchemaName = schemaName;
             public string HostName => "127.0.0.1";
             public string UserName => "postgres";
             public string Password => String.Empty;
             public int Port => 19043;
             public string SchemaName { get; }
+            public string DatabaseName => "postgres";
         }
     }
 }

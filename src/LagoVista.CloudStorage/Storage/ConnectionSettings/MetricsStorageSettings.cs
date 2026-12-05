@@ -6,13 +6,18 @@ namespace LagoVista.CloudStorage.Storage.ConnectionSettings
 {
     public interface IMetricsStorageSettings : IPostgresConnectionSettings
     {
+        string DatabaseName { get; }
     }
 
     public sealed class MetricsStorageSettings : PostgresConnectionSettings, IMetricsStorageSettings
     {
         public MetricsStorageSettings(IConfiguration configuration) : base(configuration)
         {
-            SchemaName = "Metrics";
+            if (configuration == null) throw new ArgumentNullException(nameof(configuration));
+            DatabaseName = configuration.GetSection("MetricsDB").Require("InitialCatalog");
+            SchemaName = "public";
         }
+
+        public string DatabaseName { get; }
     }
 }

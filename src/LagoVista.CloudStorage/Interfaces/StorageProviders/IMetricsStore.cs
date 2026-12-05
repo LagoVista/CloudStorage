@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -11,5 +12,14 @@ namespace LagoVista.CloudStorage.Storage
         Task RecordAsync(MetricRecord record, CancellationToken cancellationToken = default);
         Task RecordBatchAsync(IEnumerable<MetricRecord> records, CancellationToken cancellationToken = default);
         Task<MetricQueryResult> QueryAsync(MetricQuery query, CancellationToken cancellationToken = default);
+
+        /// <summary>Atomically increments hourly rollups and marks the selected raw events in the same transaction.</summary>
+        Task<int> ProcessHourlyRollupsAsync(DateTime completedThroughUtc, int batchSize = 1000, CancellationToken cancellationToken = default);
+
+        /// <summary>Deletes only already-rolled-up raw events older than the retention cutoff.</summary>
+        Task<int> PurgeRolledUpDetailsAsync(DateTime olderThanUtc, int batchSize = 5000, CancellationToken cancellationToken = default);
+
+        /// <summary>Reports the unprocessed backlog for completed UTC hours.</summary>
+        Task<MetricRollupStatus> GetRollupStatusAsync(DateTime completedThroughUtc, CancellationToken cancellationToken = default);
     }
 }
