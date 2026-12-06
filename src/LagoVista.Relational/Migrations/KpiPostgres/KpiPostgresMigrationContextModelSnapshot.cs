@@ -41,6 +41,7 @@ public sealed class KpiPostgresMigrationContextModelSnapshot : ModelSnapshot
             entity.Property<string>("EventId").HasColumnName("event_id").HasColumnType("text").IsRequired();
             entity.Property<string>("OrganizationId").HasColumnName("organization_id").HasColumnType("text").IsRequired();
             entity.Property<string>("Metric").HasColumnName("metric").HasColumnType("text").IsRequired();
+            entity.Property<decimal>("Value").HasColumnName("value").HasColumnType("numeric").HasDefaultValue(1m).IsRequired();
             entity.Property<string>("DimensionsJson").HasColumnName("dimensions").HasColumnType("jsonb").HasDefaultValueSql("'{}'::jsonb").IsRequired();
             entity.Property<DateTimeOffset?>("RolledUpAt").HasColumnName("rolled_up_at").HasColumnType("timestamp with time zone");
             entity.HasKey("Timestamp", "EventId").HasName("pk_metrics");
@@ -57,6 +58,7 @@ public sealed class KpiPostgresMigrationContextModelSnapshot : ModelSnapshot
             entity.Property<string>("Metric").HasColumnName("metric").HasColumnType("text").IsRequired();
             entity.Property<string>("DimensionsJson").HasColumnName("dimensions").HasColumnType("jsonb").HasDefaultValueSql("'{}'::jsonb").IsRequired();
             entity.Property<long>("Count").HasColumnName("count").HasColumnType("bigint").HasDefaultValue(0L).IsRequired();
+            entity.Property<decimal>("ValueSum").HasColumnName("value_sum").HasColumnType("numeric").HasDefaultValue(0m).IsRequired();
             entity.HasKey("BucketStart", "OrganizationId", "Metric", "DimensionsJson").HasName("pk_metrics_rollup");
             entity.HasIndex("OrganizationId", "Metric", "BucketStart").HasDatabaseName("ix_metrics_rollup_org_metric_bucket");
             entity.HasIndex("DimensionsJson").HasDatabaseName("ix_metrics_rollup_dimensions").HasMethod("gin");
