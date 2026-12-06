@@ -100,6 +100,17 @@ namespace LagoVista.StorageProvider.Tests.Postgres
         }
 
         [TestMethod]
+        public void MetricRecord_DefaultsValueToOne_AndPreservesDecimalValues()
+        {
+            var timestamp = new DateTimeOffset(2026, 8, 26, 12, 0, 0, TimeSpan.Zero);
+            var defaultValue = new MetricRecord("event-default", "ORG1", "build.completed", timestamp);
+            var measuredValue = new MetricRecord("event-value", "ORG1", "build.completed", timestamp, value: 23.4567m);
+
+            Assert.AreEqual(1m, defaultValue.Value);
+            Assert.AreEqual(23.4567m, measuredValue.Value);
+        }
+
+        [TestMethod]
         public void MetricRecord_RejectsNullDimensionValues()
         {
             var dimensions = new Dictionary<string, object> { ["component"] = null };

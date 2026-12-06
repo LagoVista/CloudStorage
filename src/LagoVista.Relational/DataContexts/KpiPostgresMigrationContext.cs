@@ -44,6 +44,7 @@ public sealed class KpiPostgresMigrationContext(DbContextOptions<KpiPostgresMigr
             entity.Property(record => record.EventId).HasColumnName("event_id").HasColumnType("text").IsRequired();
             entity.Property(record => record.OrganizationId).HasColumnName("organization_id").HasColumnType("text").IsRequired();
             entity.Property(record => record.Metric).HasColumnName("metric").HasColumnType("text").IsRequired();
+            entity.Property(record => record.Value).HasColumnName("value").HasColumnType("numeric").HasDefaultValue(1m).IsRequired();
             entity.Property(record => record.DimensionsJson).HasColumnName("dimensions").HasColumnType("jsonb").HasDefaultValueSql("'{}'::jsonb").IsRequired();
             entity.Property(record => record.RolledUpAt).HasColumnName("rolled_up_at").HasColumnType("timestamp with time zone");
             entity.HasIndex(record => new { record.OrganizationId, record.Metric, record.Timestamp })
@@ -67,6 +68,7 @@ public sealed class KpiPostgresMigrationContext(DbContextOptions<KpiPostgresMigr
             entity.Property(record => record.Metric).HasColumnName("metric").HasColumnType("text").IsRequired();
             entity.Property(record => record.DimensionsJson).HasColumnName("dimensions").HasColumnType("jsonb").HasDefaultValueSql("'{}'::jsonb").IsRequired();
             entity.Property(record => record.Count).HasColumnName("count").HasColumnType("bigint").HasDefaultValue(0L).IsRequired();
+            entity.Property(record => record.ValueSum).HasColumnName("value_sum").HasColumnType("numeric").HasDefaultValue(0m).IsRequired();
             entity.HasIndex(record => new { record.OrganizationId, record.Metric, record.BucketStart })
                 .HasDatabaseName("ix_metrics_rollup_org_metric_bucket");
             entity.HasIndex(record => record.DimensionsJson)
@@ -101,6 +103,7 @@ public sealed class KpiMetricEventEntity
     public string OrganizationId { get; set; } = string.Empty;
     public string Metric { get; set; } = string.Empty;
     public string DimensionsJson { get; set; } = "{}";
+    public decimal Value { get; set; } = 1m;
     public DateTimeOffset? RolledUpAt { get; set; }
 }
 
@@ -112,4 +115,5 @@ public sealed class KpiMetricRollupEntity
     public string Metric { get; set; } = string.Empty;
     public string DimensionsJson { get; set; } = "{}";
     public long Count { get; set; }
+    public decimal ValueSum { get; set; }
 }

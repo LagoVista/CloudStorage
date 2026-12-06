@@ -111,7 +111,7 @@ namespace LagoVista.CloudStorage.Storage
         public IReadOnlyList<MetricDimensionDefinition> Dimensions { get; }
     }
 
-    /// <summary>One occurrence. Producers must reuse both EventId and Timestamp when retrying.</summary>
+    /// <summary>One metric observation. Producers must reuse EventId and Timestamp when retrying; omitted values represent one occurrence.</summary>
     public sealed class MetricRecord
     {
         public MetricRecord(
@@ -119,7 +119,8 @@ namespace LagoVista.CloudStorage.Storage
             string organizationId,
             string metric,
             DateTimeOffset timestamp,
-            IReadOnlyDictionary<string, object> dimensions = null)
+            IReadOnlyDictionary<string, object> dimensions = null,
+            decimal value = 1m)
         {
             if (String.IsNullOrWhiteSpace(eventId)) throw new ArgumentNullException(nameof(eventId));
             if (String.IsNullOrWhiteSpace(organizationId)) throw new ArgumentNullException(nameof(organizationId));
@@ -129,6 +130,7 @@ namespace LagoVista.CloudStorage.Storage
             OrganizationId = organizationId.Trim();
             Metric = metric.Trim();
             Timestamp = timestamp.ToUniversalTime();
+            Value = value;
 
             var values = new Dictionary<string, object>(StringComparer.Ordinal);
             foreach (var dimension in dimensions ?? new Dictionary<string, object>())
@@ -145,6 +147,7 @@ namespace LagoVista.CloudStorage.Storage
         public string OrganizationId { get; }
         public string Metric { get; }
         public DateTimeOffset Timestamp { get; }
+        public decimal Value { get; }
         public IReadOnlyDictionary<string, object> Dimensions { get; }
     }
 
@@ -213,14 +216,21 @@ namespace LagoVista.CloudStorage.Storage
     public sealed class MetricValue
     {
         public MetricValue(DateTimeOffset timestamp, long count, IReadOnlyDictionary<string, object> dimensions = null)
+            : this(timestamp, count, count, dimensions)
+        {
+        }
+
+        public MetricValue(DateTimeOffset timestamp, long count, decimal value, IReadOnlyDictionary<string, object> dimensions = null)
         {
             Timestamp = timestamp.ToUniversalTime();
             Count = count;
+            Value = value;
             Dimensions = dimensions ?? new ReadOnlyDictionary<string, object>(new Dictionary<string, object>());
         }
 
         public DateTimeOffset Timestamp { get; }
         public long Count { get; }
+        public decimal Value { get; }
         public IReadOnlyDictionary<string, object> Dimensions { get; }
     }
 
