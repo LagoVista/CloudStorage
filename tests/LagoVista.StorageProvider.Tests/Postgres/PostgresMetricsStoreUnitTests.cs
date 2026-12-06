@@ -1,4 +1,9 @@
 using LagoVista.CloudStorage.Storage;
+using LagoVista.CloudStorage.Storage.ConnectionSettings;
+using LagoVista.Relational.Storage;
+using Microsoft.Extensions.Logging;
+using Moq;
+using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System;
 using System.Collections.Generic;
@@ -8,6 +13,29 @@ namespace LagoVista.StorageProvider.Tests.Postgres
     [TestClass]
     public class PostgresMetricsStoreUnitTests
     {
+        [TestMethod]
+        public async Task ExpiredEventsAreWarnedAndDroppedWithoutConnectingToDatabase()
+        {
+            var settings = new Mock<IMetricsStorageSettings>();
+            settings.SetupGet(value => value.DatabaseName).Returns("unused");
+            settings.SetupGet(value => value.SchemaName).Returns("public");
+            var logger = new Mock<ILogger<PostgresMetricsStore>>();
+            var store = new PostgresMetricsStore(settings.Object, logger.Object);
+            var expired = new MetricRecord("expired-id", "ORG1", "build.completed", DateTimeOffset.UtcNow.AddHours(-48));
+
+            await store.RecordAsync(expired);
+            await store.RecordBatchAsync(new[] { expired });
+
+            logger.Verify(value => value.Log(
+                LogLevel.Warning,
+                It.Is<EventId>(id => id.Id == 2401),
+                It.Is<It.IsAnyType>((state, type) => state.ToString().Contains("expired-id") &&
+                    state.ToString().Contains("ORG1") && state.ToString().Contains("build.completed")),
+                It.IsAny<Exception>(),
+                It.IsAny<Func<It.IsAnyType, Exception, string>>()), Times.Exactly(2));
+            settings.VerifyGet(value => value.HostName, Times.Never);
+        }
+
         [TestMethod]
         public void MetricDefinition_DefaultsIdToStableMetricKey()
         {

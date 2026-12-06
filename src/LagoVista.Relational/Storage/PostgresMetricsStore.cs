@@ -2,6 +2,7 @@ using LagoVista;
 using LagoVista.CloudStorage.Storage;
 using LagoVista.CloudStorage.Storage.ConnectionSettings;
 using Newtonsoft.Json;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 using NpgsqlTypes;
 using System;
@@ -19,13 +20,15 @@ namespace LagoVista.Relational.Storage
     public sealed class PostgresMetricsStore : IMetricsStore
     {
         private readonly IMetricsStorageSettings _settings;
+        private readonly ILogger<PostgresMetricsStore> _logger;
         private readonly string _definitionsTable;
         private readonly string _eventsTable;
         private readonly string _rollupsTable;
 
-        public PostgresMetricsStore(IMetricsStorageSettings settings)
+        public PostgresMetricsStore(IMetricsStorageSettings settings, ILogger<PostgresMetricsStore> logger)
         {
             _settings = settings ?? throw new ArgumentNullException(nameof(settings));
+            _logger = logger ?? throw new ArgumentNullException(nameof(logger));
             if (String.IsNullOrWhiteSpace(settings.DatabaseName)) throw new ArgumentException("Metrics database name is required.", nameof(settings));
             if (String.IsNullOrWhiteSpace(settings.SchemaName)) throw new ArgumentException("Metrics schema name is required.", nameof(settings));
 
@@ -122,6 +125,7 @@ ORDER BY name, metric;";
         {
             if (record == null) throw new ArgumentNullException(nameof(record));
             cancellationToken.ThrowIfCancellationRequested();
+            if (RejectExpiredEvent(record, DateTimeOffset.UtcNow)) return;
 
             await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
             var definition = await RequireDefinitionAsync(connection, record.Metric, cancellationToken).ConfigureAwait(false);
@@ -138,6 +142,10 @@ ORDER BY name, metric;";
             if (materialized.Count == 0) return;
             if (materialized.Any(record => record == null))
                 throw new ArgumentException("Metric batches cannot contain null records.", nameof(records));
+
+            var receivedAt = DateTimeOffset.UtcNow;
+            materialized = materialized.Where(record => !RejectExpiredEvent(record, receivedAt)).ToList();
+            if (materialized.Count == 0) return;
 
             await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
             await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
@@ -395,16 +403,21 @@ LIMIT 1;";
                 isReadOnly: reader.GetBoolean(9));
         }
 
+        private bool RejectExpiredEvent(MetricRecord record, DateTimeOffset receivedAt)
+        {
+            var age = receivedAt - record.Timestamp;
+            if (age <= TimeSpan.FromHours(24)) return false;
+
+            _logger.LogWarning(new EventId(2401, "MetricEventExpired"),
+                "Rejected metric event older than 24 hours. Metric={MetricKey} OrganizationId={OrganizationId} EventId={MetricEventId} EventTimestamp={EventTimestamp} AgeHours={AgeHours}",
+                record.Metric, record.OrganizationId, record.EventId, record.Timestamp, age.TotalHours);
+            return true;
+        }
+
         private async Task InsertEventAsync(
             NpgsqlConnection connection, NpgsqlTransaction transaction, MetricRecord record, string metricKey, CancellationToken cancellationToken)
         {
             var dimensionsJson = SerializeDimensions(record.Dimensions);
-            if (record.Timestamp.UtcDateTime <= DateTime.UtcNow.AddHours(-24))
-            {
-                if (await VerifyExistingEventAsync(connection, transaction, record, metricKey, dimensionsJson, cancellationToken).ConfigureAwait(false))
-                    return;
-                throw new InvalidOperationException("A first-seen metric event older than 24 hours cannot be accepted after its raw idempotency record may have expired.");
-            }
 
             var sql = $@"
 INSERT INTO {_eventsTable} (timestamp, event_id, organization_id, metric, dimensions)

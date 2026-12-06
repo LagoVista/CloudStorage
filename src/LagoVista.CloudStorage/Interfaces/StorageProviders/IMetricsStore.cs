@@ -11,7 +11,9 @@ namespace LagoVista.CloudStorage.Storage
         Task<MetricDefinition> GetDefinitionAsync(string metric, CancellationToken cancellationToken = default);
         Task<IReadOnlyList<MetricDefinition>> ListDefinitionsAsync(CancellationToken cancellationToken = default);
         Task<bool> DeleteDefinitionAsync(string metric, CancellationToken cancellationToken = default);
+        /// <summary>Records an event. Events older than 24 hours are rejected with a warning and are not retried.</summary>
         Task RecordAsync(MetricRecord record, CancellationToken cancellationToken = default);
+        /// <summary>Rejects expired events individually with warnings; remaining eligible events are recorded atomically.</summary>
         Task RecordBatchAsync(IEnumerable<MetricRecord> records, CancellationToken cancellationToken = default);
         Task<MetricQueryResult> QueryAsync(MetricQuery query, CancellationToken cancellationToken = default);
 

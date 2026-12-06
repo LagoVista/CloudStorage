@@ -194,9 +194,30 @@ namespace LagoVista.StorageProvider.Tests.Postgres
             var query = await QueryAsync(store, "ORG1", definition.Key, oldHour, oldHour.AddHours(1), null, new[] { "component" });
             Assert.AreEqual(1, query.Values.Single().Count);
 
-            await Assert.ThrowsExceptionAsync<InvalidOperationException>(() => store.RecordAsync(processed));
+            await store.RecordAsync(processed);
             var afterRetry = await QueryAsync(store, "ORG1", definition.Key, oldHour, oldHour.AddHours(1), null, new[] { "component" });
             Assert.AreEqual(1, afterRetry.Values.Single().Count);
+        }
+
+        [TestMethod]
+        public async Task ExpiredEventDoesNotPreventFreshEventsInBatch()
+        {
+            var settings = CreateSettings();
+            await using var schema = await TestSchema.CreateAsync(settings);
+            using var services = CreateServices(settings);
+            var store = services.GetRequiredService<IMetricsStore>();
+            var definition = CreateDefinition();
+            await store.RegisterDefinitionAsync(definition);
+
+            var start = CurrentUtcHour();
+            var expired = CreateRecord("expired", "ORG1", definition.Key, start.AddHours(-48), "api-host", "success", "east", 1, false);
+            var fresh = CreateRecord("fresh", "ORG1", definition.Key, start, "api-host", "success", "east", 1, false);
+            await store.RecordBatchAsync(new[] { expired, fresh });
+
+            var old = await QueryAsync(store, "ORG1", definition.Key, start.AddHours(-48), start.AddHours(-47), null, new[] { "component" });
+            Assert.AreEqual(0, old.Values.Count);
+            var current = await QueryAsync(store, "ORG1", definition.Key, start, start.AddHours(1), null, new[] { "component" });
+            Assert.AreEqual(1L, current.Values.Single().Count);
         }
 
         [TestMethod]
