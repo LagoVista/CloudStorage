@@ -117,6 +117,52 @@ namespace LagoVista.StorageProvider.Tests.Postgres
 
 
         [TestMethod]
+        public async Task NumericValues_ArePreservedAcrossRawQueriesRollupsAndIdempotentRetries()
+        {
+            var settings = CreateSettings();
+            await using var schema = await TestSchema.CreateAsync(settings);
+            using var services = CreateServices(settings);
+            var store = services.GetRequiredService<IMetricsStore>();
+            var definition = CreateDefinition();
+            await store.RegisterDefinitionAsync(definition);
+
+            var start = CurrentUtcHour();
+            var dimensions = new Dictionary<string, object>
+            {
+                ["component"] = "api-host",
+                ["buildTarget"] = "dotnet-app",
+                ["result"] = "success",
+                ["region"] = "east",
+                ["attempt"] = 1,
+                ["cached"] = false
+            };
+            var defaultValue = new MetricRecord("default-value", "ORG1", definition.Key, start.AddMinutes(5), dimensions);
+            var fractionalValue = new MetricRecord("fractional-value", "ORG1", definition.Key, start.AddMinutes(10), dimensions, 23.45m);
+            var secondFraction = new MetricRecord("second-fraction", "ORG1", definition.Key, start.AddMinutes(15), dimensions, 0.55m);
+
+            await store.RecordBatchAsync(new[] { defaultValue, fractionalValue, secondFraction });
+
+            var beforeRollup = await QueryAsync(store, "ORG1", definition.Key, start, start.AddHours(1), null, new[] { "component" });
+            Assert.AreEqual(3L, beforeRollup.Values.Single().Count);
+            Assert.AreEqual(25.00m, beforeRollup.Values.Single().Value);
+
+            Assert.AreEqual(3, await store.ProcessHourlyRollupsAsync(start.AddHours(1).UtcDateTime, 100));
+
+            var afterRollup = await QueryAsync(store, "ORG1", definition.Key, start, start.AddHours(1), null, new[] { "component" });
+            Assert.AreEqual(3L, afterRollup.Values.Single().Count);
+            Assert.AreEqual(25.00m, afterRollup.Values.Single().Value);
+
+            await store.RecordAsync(fractionalValue); // Exact retry after rollup is still a no-op.
+            var afterRetry = await QueryAsync(store, "ORG1", definition.Key, start, start.AddHours(1), null, new[] { "component" });
+            Assert.AreEqual(3L, afterRetry.Values.Single().Count);
+            Assert.AreEqual(25.00m, afterRetry.Values.Single().Value);
+
+            var conflictingValue = new MetricRecord(
+                "fractional-value", "ORG1", definition.Key, start.AddMinutes(10), dimensions, 23.46m);
+            await Assert.ThrowsExceptionAsync<InvalidOperationException>(() => store.RecordAsync(conflictingValue));
+        }
+
+        [TestMethod]
         public async Task DailyReporting_CollapsesDifferentHourlyBuckets()
         {
             var settings = CreateSettings();
@@ -129,8 +175,8 @@ namespace LagoVista.StorageProvider.Tests.Postgres
             var start = CurrentUtcHour().AddHours(-2);
             await store.RecordBatchAsync(new[]
             {
-                CreateRecord("daily-1", "ORG1", definition.Key, start.AddMinutes(10), "api-host", "success", "east", 1, false),
-                CreateRecord("daily-2", "ORG1", definition.Key, start.AddHours(1).AddMinutes(10), "api-host", "success", "east", 2, false)
+                CreateRecord("daily-1", "ORG1", definition.Key, start.AddMinutes(10), "api-host", "success", "east", 1, false, 2.25m),
+                CreateRecord("daily-2", "ORG1", definition.Key, start.AddHours(1).AddMinutes(10), "api-host", "success", "east", 2, false, 3.25m)
             });
             Assert.AreEqual(1, await store.ProcessHourlyRollupsAsync(start.AddHours(1).UtcDateTime, 100));
 
@@ -140,6 +186,7 @@ namespace LagoVista.StorageProvider.Tests.Postgres
 
             Assert.AreEqual(1, daily.Values.Count);
             Assert.AreEqual(2L, daily.Values.Single().Count);
+            Assert.AreEqual(5.50m, daily.Values.Single().Value);
             Assert.AreEqual("api-host", daily.Values.Single().Dimensions["component"]);
         }
 
@@ -262,7 +309,7 @@ namespace LagoVista.StorageProvider.Tests.Postgres
 
         private static MetricRecord CreateRecord(
             string eventId, string organizationId, string metric, DateTimeOffset timestamp,
-            string component, string result, string region, int attempt, bool cached) =>
+            string component, string result, string region, int attempt, bool cached, decimal value = 1m) =>
             new MetricRecord(eventId, organizationId, metric, timestamp, new Dictionary<string, object>
             {
                 ["component"] = component,
@@ -271,7 +318,7 @@ namespace LagoVista.StorageProvider.Tests.Postgres
                 ["region"] = region,
                 ["attempt"] = attempt,
                 ["cached"] = cached
-            });
+            }, value);
 
         private static Task<MetricQueryResult> QueryAsync(
             IMetricsStore store, string organizationId, string metric, DateTimeOffset start, DateTimeOffset end,
@@ -358,6 +405,7 @@ CREATE TABLE {quoted}.metrics (
     organization_id text NOT NULL,
     metric text NOT NULL,
     dimensions jsonb NOT NULL DEFAULT '{{}}'::jsonb,
+    value numeric NOT NULL DEFAULT 1,
     rolled_up_at timestamptz,
     PRIMARY KEY (timestamp, event_id)
 );
@@ -368,6 +416,7 @@ CREATE TABLE {quoted}.metrics_rollup (
     metric text NOT NULL,
     dimensions jsonb NOT NULL DEFAULT '{{}}'::jsonb,
     count bigint NOT NULL DEFAULT 0 CHECK (count >= 0),
+    value_sum numeric NOT NULL DEFAULT 0,
     PRIMARY KEY (bucket_start, organization_id, metric, dimensions)
 );
 SELECT create_hypertable(format('%I.%I', @schema_name, 'metrics_rollup')::regclass, 'bucket_start', if_not_exists => TRUE);";
