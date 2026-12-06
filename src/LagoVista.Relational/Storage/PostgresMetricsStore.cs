@@ -186,10 +186,11 @@ ORDER BY name, metric;";
                 groupBy.Add($"group_value_{index}");
             }
             select.Add("SUM(count)::bigint AS count");
+            select.Add("SUM(value_sum)::numeric AS value");
 
             var sql = $@"
 WITH source_rows AS (
-    SELECT bucket_start, organization_id, metric, dimensions, count
+    SELECT bucket_start, organization_id, metric, dimensions, count, value_sum
     FROM {_rollupsTable}
     WHERE organization_id = @organization_id
       AND metric = @metric
@@ -197,7 +198,7 @@ WITH source_rows AS (
       AND bucket_start < @end
     UNION ALL
     SELECT time_bucket(INTERVAL '1 hour', timestamp) AS bucket_start,
-           organization_id, metric, dimensions, COUNT(*)::bigint AS count
+           organization_id, metric, dimensions, COUNT(*)::bigint AS count, SUM(value)::numeric AS value_sum
     FROM {_eventsTable}
     WHERE organization_id = @organization_id
       AND metric = @metric
@@ -234,7 +235,9 @@ ORDER BY {String.Join(", ", groupBy)};";
                     ordinal++;
                 }
 
-                values.Add(new MetricValue(new DateTimeOffset(DateTime.SpecifyKind(timestamp, DateTimeKind.Utc)), reader.GetInt64(ordinal), dimensions));
+                var count = reader.GetInt64(ordinal++);
+                var value = reader.GetDecimal(ordinal);
+                values.Add(new MetricValue(new DateTimeOffset(DateTime.SpecifyKind(timestamp, DateTimeKind.Utc)), count, value, dimensions));
             }
 
             return new MetricQueryResult(values);
@@ -249,7 +252,7 @@ ORDER BY {String.Join(", ", groupBy)};";
 
             var sql = $@"
 WITH picked AS MATERIALIZED (
-    SELECT timestamp, event_id, organization_id, metric, dimensions
+    SELECT timestamp, event_id, organization_id, metric, dimensions, value
     FROM {_eventsTable}
     WHERE rolled_up_at IS NULL
       AND timestamp < @completed_through
@@ -259,13 +262,15 @@ WITH picked AS MATERIALIZED (
 ),
 aggregated AS (
     INSERT INTO {_rollupsTable} AS existing_rollup
-        (bucket_start, organization_id, metric, dimensions, count)
+        (bucket_start, organization_id, metric, dimensions, count, value_sum)
     SELECT time_bucket(INTERVAL '1 hour', timestamp),
-           organization_id, metric, dimensions, COUNT(*)::bigint
+           organization_id, metric, dimensions, COUNT(*)::bigint, SUM(value)::numeric
     FROM picked
     GROUP BY 1, 2, 3, 4
     ON CONFLICT (bucket_start, organization_id, metric, dimensions)
-    DO UPDATE SET count = existing_rollup.count + EXCLUDED.count
+    DO UPDATE SET
+        count = existing_rollup.count + EXCLUDED.count,
+        value_sum = existing_rollup.value_sum + EXCLUDED.value_sum
     RETURNING 1
 ),
 marked AS (
@@ -420,8 +425,8 @@ LIMIT 1;";
             var dimensionsJson = SerializeDimensions(record.Dimensions);
 
             var sql = $@"
-INSERT INTO {_eventsTable} (timestamp, event_id, organization_id, metric, dimensions)
-VALUES (@timestamp, @event_id, @organization_id, @metric, @dimensions)
+INSERT INTO {_eventsTable} (timestamp, event_id, organization_id, metric, dimensions, value)
+VALUES (@timestamp, @event_id, @organization_id, @metric, @dimensions, @value)
 ON CONFLICT (timestamp, event_id) DO NOTHING;";
 
             await using var command = new NpgsqlCommand(sql, connection, transaction);
@@ -430,6 +435,7 @@ ON CONFLICT (timestamp, event_id) DO NOTHING;";
             command.Parameters.AddWithValue("organization_id", record.OrganizationId);
             command.Parameters.AddWithValue("metric", metricKey);
             command.Parameters.Add(new NpgsqlParameter("dimensions", NpgsqlDbType.Jsonb) { Value = dimensionsJson });
+            command.Parameters.AddWithValue("value", record.Value);
             var inserted = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             if (inserted == 1) return;
 
@@ -442,16 +448,18 @@ ON CONFLICT (timestamp, event_id) DO NOTHING;";
             string dimensionsJson, CancellationToken cancellationToken)
         {
             var verifySql = $@"
-SELECT organization_id, metric, dimensions = @dimensions
+SELECT organization_id, metric, dimensions = @dimensions, value = @value
 FROM {_eventsTable}
 WHERE timestamp = @timestamp AND event_id = @event_id;";
             await using var verify = new NpgsqlCommand(verifySql, connection, transaction);
             verify.Parameters.AddWithValue("timestamp", record.Timestamp);
             verify.Parameters.AddWithValue("event_id", record.EventId);
             verify.Parameters.Add(new NpgsqlParameter("dimensions", NpgsqlDbType.Jsonb) { Value = dimensionsJson });
+            verify.Parameters.AddWithValue("value", record.Value);
             await using var reader = await verify.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
             if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) return false;
-            if (reader.GetString(0) != record.OrganizationId || reader.GetString(1) != metricKey || !reader.GetBoolean(2))
+            if (reader.GetString(0) != record.OrganizationId || reader.GetString(1) != metricKey ||
+                !reader.GetBoolean(2) || !reader.GetBoolean(3))
                 throw new InvalidOperationException($"Metric event '{record.EventId}' was previously recorded with different content.");
             return true;
         }
