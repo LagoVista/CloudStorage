@@ -26,7 +26,10 @@
           "configurationTargetKey": "test"
         }
       ],
-      "actions": ["status", "apply"],
+      "actions": [
+        "status",
+        "apply"
+      ],
       "serverProvider": "postgresql",
       "convergence": {
         "targetRevision": "latest-embedded-ef-migration",
@@ -50,17 +53,20 @@
         {
           "id": "kpi-dev",
           "database": "kpi_metrics_dev",
-          "role": "dev",
+          "role": "experimental",
           "configurationTargetKey": "dev"
         },
         {
           "id": "kpi-test",
           "database": "kpi_metrics_test",
-          "role": "test",
+          "role": "experimental",
           "configurationTargetKey": "test"
         }
       ],
-      "actions": ["status", "apply"],
+      "actions": [
+        "status",
+        "apply"
+      ],
       "serverProvider": "postgresql",
       "convergence": {
         "targetRevision": "latest-embedded-ef-migration",
