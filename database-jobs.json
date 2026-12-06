@@ -51,16 +51,10 @@
       "migrationsPath": "src/LagoVista.Relational/Migrations/KpiPostgres",
       "logicalTargets": [
         {
-          "id": "kpi-dev",
-          "database": "kpi_metrics_dev",
-          "role": "experimental",
-          "configurationTargetKey": "dev"
-        },
-        {
-          "id": "kpi-test",
-          "database": "kpi_metrics_test",
-          "role": "experimental",
-          "configurationTargetKey": "test"
+          "id": "kpi",
+          "database": "kpi_metrics",
+          "role": "authoritative",
+          "configurationTargetKey": "kpi"
         }
       ],
       "actions": [

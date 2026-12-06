@@ -1,4 +1,3 @@
-using LagoVista.Core.Interfaces;
 using Microsoft.Extensions.Configuration;
 using System;
 
@@ -14,7 +13,7 @@ namespace LagoVista.CloudStorage.Storage.ConnectionSettings
         public MetricsStorageSettings(IConfiguration configuration) : base(configuration)
         {
             if (configuration == null) throw new ArgumentNullException(nameof(configuration));
-            DatabaseName = configuration.GetSection("MetricsDB").Require("InitialCatalog");
+            DatabaseName = "kpi_metrics";
             SchemaName = "public";
         }
 

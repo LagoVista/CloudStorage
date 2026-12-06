@@ -2,6 +2,7 @@ using LagoVista.CloudStorage.Storage;
 using LagoVista.CloudStorage.Storage.ConnectionSettings;
 using LagoVista.Relational.Storage;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Configuration;
 using Moq;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -13,6 +14,31 @@ namespace LagoVista.StorageProvider.Tests.Postgres
     [TestClass]
     public class PostgresMetricsStoreUnitTests
     {
+        [TestMethod]
+        public void MetricsSettingsUseSameDatabaseAndSharedClusterCredentials()
+        {
+            foreach (var password in new[] { "test-dev-secret", "test-live-secret" })
+            {
+                var configuration = new ConfigurationBuilder().AddInMemoryCollection(
+                    new Dictionary<string, string>
+                    {
+                        ["ClusterPostgres:HostName"] = "postgres",
+                        ["ClusterPostgres:Port"] = "5432",
+                        ["ClusterPostgres:UserName"] = "app",
+                        ["ClusterPostgres:Password"] = password,
+                        ["ClusterPostgres:SchemaName"] = "public",
+                        ["MetricsDB:InitialCatalog"] = "obsolete_catalog"
+                    }).Build();
+                var settings = new MetricsStorageSettings(configuration);
+                Assert.AreEqual("kpi_metrics", settings.DatabaseName);
+                Assert.AreEqual("postgres", settings.HostName);
+                Assert.AreEqual(5432, settings.Port);
+                Assert.AreEqual("app", settings.UserName);
+                Assert.AreEqual(password, settings.Password);
+                Assert.AreEqual("public", settings.SchemaName);
+            }
+        }
+
         [TestMethod]
         public async Task ExpiredEventsAreWarnedAndDroppedWithoutConnectingToDatabase()
         {
