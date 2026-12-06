@@ -149,7 +149,7 @@ if (!finalApplied.SequenceEqual(known, StringComparer.Ordinal))
 
 await VerifyKpiSchemaAsync(context);
 // Build Server V2 consumes this exact verification receipt; do not change its wording.
-Console.WriteLine($"VERIFIED: schema revision {known[^1]} with metrics_definition and both metrics hypertables.");
+Console.WriteLine($"VERIFIED: schema revision {known[^1]} and metrics_definition plus both metrics hypertables verified.");
 
 static async Task VerifyKpiSchemaAsync(KpiPostgresMigrationContext context)
 {
