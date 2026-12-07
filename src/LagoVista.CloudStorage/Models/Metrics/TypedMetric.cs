@@ -3,8 +3,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Linq.Expressions;
 using System.Reflection;
-using System.Security.Cryptography;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
@@ -47,7 +45,7 @@ namespace LagoVista.CloudStorage.Storage
             if (String.IsNullOrWhiteSpace(key)) throw new ArgumentNullException(nameof(key));
             // A stable normalized ID is compatible with the existing definition management API.
             Definition = new MetricDefinition(key, name, description, category,
-                TypedMetricDimensions<TDimensions>.Definitions, id: StableDefinitionId(key.Trim()),
+                TypedMetricDimensions<TDimensions>.Definitions, id: MetricDefinitionIdentity.ForKey(key),
                 summary: summary, help: help, icon: icon, categoryName: categoryName, isReadOnly: true);
         }
 
@@ -61,12 +59,6 @@ namespace LagoVista.CloudStorage.Storage
             return _store.RecordAsync(record, cancellationToken);
         }
 
-        private static string StableDefinitionId(string key)
-        {
-            using (var sha = SHA256.Create())
-                return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes("metric-definition:" + key)), 0, 16)
-                    .Replace("-", String.Empty);
-        }
     }
 
     internal static class TypedMetricDimensions<TDimensions>

@@ -8,6 +8,8 @@ namespace LagoVista.CloudStorage.Storage
     public interface IMetricsStore
     {
         Task RegisterDefinitionAsync(MetricDefinition definition, CancellationToken cancellationToken = default);
+        /// <summary>Idempotently synchronizes a software-owned definition without overwriting runtime-owned definitions.</summary>
+        Task ReconcileDefinitionAsync(MetricDefinition definition, CancellationToken cancellationToken = default);
         Task<MetricDefinition> GetDefinitionAsync(string metric, CancellationToken cancellationToken = default);
         Task<IReadOnlyList<MetricDefinition>> ListDefinitionsAsync(CancellationToken cancellationToken = default);
         Task<bool> DeleteDefinitionAsync(string metric, CancellationToken cancellationToken = default);

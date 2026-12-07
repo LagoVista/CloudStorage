@@ -41,8 +41,69 @@ namespace LagoVista.Relational.Storage
         public async Task RegisterDefinitionAsync(MetricDefinition definition, CancellationToken cancellationToken = default)
         {
             if (definition == null) throw new ArgumentNullException(nameof(definition));
-            cancellationToken.ThrowIfCancellationRequested();
+            await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+            var affected = await WriteDefinitionAsync(connection, null, definition, false, false, cancellationToken).ConfigureAwait(false);
+            if (affected == 0)
+                throw new InvalidOperationException($"Metric '{definition.Key}' is owned by software and cannot be modified at runtime.");
+        }
 
+        public async Task ReconcileDefinitionAsync(MetricDefinition definition, CancellationToken cancellationToken = default)
+        {
+            if (definition == null) throw new ArgumentNullException(nameof(definition));
+            if (!definition.IsReadOnly || definition.Id != MetricDefinitionIdentity.ForKey(definition.Key))
+                throw new ArgumentException("A software-owned definition requires its deterministic ID and read-only flag.", nameof(definition));
+
+            await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+            await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+            // The unique metric key serializes competing inserts; lock the existing row before comparing/updating it.
+            var inserted = await WriteDefinitionAsync(connection, transaction, definition, true, true, cancellationToken).ConfigureAwait(false);
+            if (inserted == 0)
+            {
+                MetricDefinition existing;
+                await using (var command = new NpgsqlCommand($@"
+SELECT id, metric, name, summary, help, icon, description, category, category_name, is_read_only, dimensions::text
+FROM {_definitionsTable} WHERE metric = @metric FOR UPDATE;", connection, transaction))
+                {
+                    command.Parameters.AddWithValue("metric", definition.Key);
+                    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                    if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                        throw new InvalidOperationException($"Metric '{definition.Key}' changed during reconciliation.");
+                    existing = ReadDefinition(reader);
+                }
+
+                if (!existing.IsReadOnly || existing.Id != definition.Id)
+                    throw new InvalidOperationException($"Metric '{definition.Key}' already has a definition not owned by this software declaration.");
+
+                var dimensions = existing.Dimensions.ToDictionary(d => d.Key, StringComparer.OrdinalIgnoreCase);
+                foreach (var dimension in definition.Dimensions)
+                {
+                    if (dimensions.TryGetValue(dimension.Key, out var prior) &&
+                        (prior.Key != dimension.Key || prior.ValueType != dimension.ValueType))
+                        throw new InvalidOperationException($"Metric '{definition.Key}' has an incompatible dimension '{dimension.Key}'.");
+                    dimensions[dimension.Key] = dimension;
+                }
+                // Retain dimensions absent from this binary, including during overlapping deployments.
+                var merged = new MetricDefinition(definition.Key, definition.Name, definition.Description, definition.Category,
+                    dimensions.Values.OrderBy(d => d.Key, StringComparer.Ordinal), existing.Id, definition.Summary,
+                    definition.Help, definition.Icon, definition.CategoryName, true);
+                if (!SameDefinition(existing, merged))
+                    await WriteDefinitionAsync(connection, transaction, merged, false, true, cancellationToken).ConfigureAwait(false);
+            }
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        private static bool SameDefinition(MetricDefinition left, MetricDefinition right) =>
+            left.Id == right.Id && left.Key == right.Key && left.Name == right.Name &&
+            left.Summary == right.Summary && left.Help == right.Help && left.Icon == right.Icon &&
+            left.Description == right.Description && left.Category == right.Category &&
+            left.CategoryName == right.CategoryName && left.IsReadOnly == right.IsReadOnly &&
+            left.Dimensions.Count == right.Dimensions.Count &&
+            left.Dimensions.All(d => right.Dimensions.Any(r => r.Key == d.Key && r.Name == d.Name &&
+                r.ValueType == d.ValueType && r.Filterable == d.Filterable && r.Groupable == d.Groupable));
+
+        private async Task<int> WriteDefinitionAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+            MetricDefinition definition, bool insertOnly, bool softwareOwned, CancellationToken cancellationToken)
+        {
             var dimensionsJson = JsonConvert.SerializeObject(definition.Dimensions.Select(dimension => new StoredMetricDimension
             {
                 Key = dimension.Key,
@@ -53,11 +114,12 @@ namespace LagoVista.Relational.Storage
             }));
 
             var sql = $@"
-INSERT INTO {_definitionsTable}
+INSERT INTO {_definitionsTable} AS existing
     (id, metric, name, summary, help, icon, description, category, category_name, is_read_only, dimensions)
 VALUES
     (@id, @metric, @name, @summary, @help, @icon, @description, @category, @category_name, @is_read_only, @dimensions)
-ON CONFLICT (metric) DO UPDATE SET
+ON CONFLICT (metric) " + (insertOnly ? "DO NOTHING;" : @"
+DO UPDATE SET
     id = EXCLUDED.id,
     name = EXCLUDED.name,
     summary = EXCLUDED.summary,
@@ -67,10 +129,10 @@ ON CONFLICT (metric) DO UPDATE SET
     category = EXCLUDED.category,
     category_name = EXCLUDED.category_name,
     is_read_only = EXCLUDED.is_read_only,
-    dimensions = EXCLUDED.dimensions;";
+    dimensions = EXCLUDED.dimensions
+WHERE @software_owned OR NOT (existing.is_read_only AND existing.id = @software_id);");
 
-            await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-            await using var command = new NpgsqlCommand(sql, connection);
+            await using var command = new NpgsqlCommand(sql, connection, transaction);
             command.Parameters.AddWithValue("id", definition.Id);
             command.Parameters.AddWithValue("metric", definition.Key);
             command.Parameters.AddWithValue("name", definition.Name);
@@ -82,7 +144,9 @@ ON CONFLICT (metric) DO UPDATE SET
             command.Parameters.AddWithValue("category_name", (object)definition.CategoryName ?? DBNull.Value);
             command.Parameters.AddWithValue("is_read_only", definition.IsReadOnly);
             command.Parameters.Add(new NpgsqlParameter("dimensions", NpgsqlDbType.Jsonb) { Value = dimensionsJson });
-            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            command.Parameters.AddWithValue("software_owned", softwareOwned);
+            command.Parameters.AddWithValue("software_id", MetricDefinitionIdentity.ForKey(definition.Key));
+            return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
 
         public async Task<MetricDefinition> GetDefinitionAsync(string metric, CancellationToken cancellationToken = default)
@@ -116,8 +180,9 @@ ORDER BY name, metric;";
             if (String.IsNullOrWhiteSpace(metric)) throw new ArgumentNullException(nameof(metric));
             cancellationToken.ThrowIfCancellationRequested();
             await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-            await using var command = new NpgsqlCommand($"DELETE FROM {_definitionsTable} WHERE metric = @metric;", connection);
+            await using var command = new NpgsqlCommand($"DELETE FROM {_definitionsTable} WHERE metric = @metric AND NOT (is_read_only AND id = @software_id);", connection);
             command.Parameters.AddWithValue("metric", metric.Trim());
+            command.Parameters.AddWithValue("software_id", MetricDefinitionIdentity.ForKey(metric));
             return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
         }
 

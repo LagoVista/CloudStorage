@@ -287,6 +287,75 @@ namespace LagoVista.StorageProvider.Tests.Postgres
             Assert.AreEqual(0L, status.PendingEventCount);
         }
 
+        [TestMethod]
+        public async Task TypedDefinitionsReconcileAndRecordThroughExistingCatalog()
+        {
+            var settings = CreateSettings();
+            await using var schema = await TestSchema.CreateAsync(settings);
+            var registrations = new ServiceCollection();
+            registrations.AddSingleton<IMetricsStorageSettings>(settings);
+            registrations.AddPostgresMetricsStore();
+            registrations.AddMetric<TypedMetricTests.BuildCompletedMetric>();
+            using var services = registrations.BuildServiceProvider();
+            using var scope = services.CreateScope();
+            var store = scope.ServiceProvider.GetRequiredService<IMetricsStore>();
+            var metric = scope.ServiceProvider.GetRequiredService<TypedMetricTests.BuildCompletedMetric>();
+            Assert.IsNull(await store.GetDefinitionAsync(metric.Definition.Key));
+
+            await Task.WhenAll(services.ReconcileMetricDefinitionsAsync(), services.ReconcileMetricDefinitionsAsync());
+            var definition = await store.GetDefinitionAsync(metric.Definition.Key);
+            Assert.AreEqual(metric.Definition.Id, definition.Id);
+            Assert.IsTrue(definition.IsReadOnly);
+            Assert.AreEqual(4, definition.Dimensions.Count);
+            Assert.AreEqual(1, (await store.ListDefinitionsAsync()).Count);
+            await Assert.ThrowsExceptionAsync<InvalidOperationException>(() =>
+                store.RegisterDefinitionAsync(new MetricDefinition(definition.Key, "Runtime override")));
+            Assert.IsFalse(await store.DeleteDefinitionAsync(definition.Key));
+
+            var added = new MetricDimensionDefinition("region", "Region");
+            var evolved = new MetricDefinition(definition.Key, definition.Name, dimensions: definition.Dimensions.Concat(new[] { added }),
+                id: definition.Id, isReadOnly: true);
+            await store.ReconcileDefinitionAsync(evolved);
+            await services.ReconcileMetricDefinitionsAsync(); // Older API replica must not discard the added dimension.
+            Assert.AreEqual(5, (await store.GetDefinitionAsync(definition.Key)).Dimensions.Count);
+            var incompatible = new MetricDefinition(definition.Key, definition.Name, dimensions: new[]
+            {
+                new MetricDimensionDefinition("success", "Success", MetricDimensionValueType.String)
+            }, id: definition.Id, isReadOnly: true);
+            await Assert.ThrowsExceptionAsync<InvalidOperationException>(() => store.ReconcileDefinitionAsync(incompatible));
+            Assert.AreEqual(MetricDimensionValueType.Boolean,
+                (await store.GetDefinitionAsync(definition.Key)).Dimensions.Single(d => d.Key == "success").ValueType);
+
+            var start = CurrentUtcHour().AddHours(-1);
+            var dimensions = new TypedMetricTests.BuildDimensions { Component = "api", Success = true, Duration = 2.75m };
+            await metric.RecordAsync("typed-event", "ORG1", start.AddMinutes(1), dimensions, value: 3.25m);
+            await metric.RecordAsync("typed-event", "ORG1", start.AddMinutes(1), dimensions, value: 3.25m);
+            var raw = await QueryAsync(store, "ORG1", definition.Key, start, start.AddHours(1), null, new[] { "component" });
+            Assert.AreEqual(1L, raw.Values.Single().Count);
+            Assert.AreEqual(3.25m, raw.Values.Single().Value);
+            Assert.AreEqual(1, await store.ProcessHourlyRollupsAsync(start.AddHours(1).UtcDateTime, 100));
+            var rolledUp = await QueryAsync(store, "ORG1", definition.Key, start, start.AddHours(1), null, new[] { "component" });
+            Assert.AreEqual(1L, rolledUp.Values.Single().Count);
+            Assert.AreEqual(3.25m, rolledUp.Values.Single().Value);
+        }
+
+        [TestMethod]
+        public async Task TypedReconciliationDoesNotOverwriteRuntimeDefinition()
+        {
+            var settings = CreateSettings();
+            await using var schema = await TestSchema.CreateAsync(settings);
+            using var services = CreateServices(settings);
+            var store = services.GetRequiredService<IMetricsStore>();
+            var metric = new TypedMetricTests.BuildCompletedMetric(store);
+            var runtime = new MetricDefinition(metric.Definition.Key, "Runtime Definition", id: "runtime-id");
+            await store.RegisterDefinitionAsync(runtime);
+            await Assert.ThrowsExceptionAsync<InvalidOperationException>(() => store.ReconcileDefinitionAsync(metric.Definition));
+            var persisted = await store.GetDefinitionAsync(runtime.Key);
+            Assert.AreEqual(runtime.Id, persisted.Id);
+            Assert.AreEqual(runtime.Name, persisted.Name);
+            Assert.IsFalse(persisted.IsReadOnly);
+        }
+
         private static ServiceProvider CreateServices(TestMetricsStorageSettings settings)
         {
             var services = new ServiceCollection();
