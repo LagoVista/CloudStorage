@@ -32,6 +32,20 @@ namespace LagoVista.StorageProvider.Tests.Diagnostics
         }
 
         [TestMethod]
+        public void HostRegistration_OwnsDiagnosticsBridgeWithoutChangingSinkOnlyRegistration()
+        {
+            var services = new ServiceCollection();
+            services.AddCassandraHostDiagnostics("api", "DEV", "1.0", writeConsole: false);
+            var bridge = services.Single(d => d.ServiceType == typeof(Microsoft.Extensions.Hosting.IHostedService)
+                && d.ImplementationType == typeof(CassandraDiagnosticsBridgeHostedService));
+            Assert.AreEqual(ServiceLifetime.Singleton, bridge.Lifetime);
+
+            var sinkOnly = new ServiceCollection();
+            sinkOnly.AddCassandraDiagnostics("api", "DEV");
+            Assert.IsFalse(sinkOnly.Any(d => d.ImplementationType == typeof(CassandraDiagnosticsBridgeHostedService)));
+        }
+
+        [TestMethod]
         public void RecordMapping_RetainsIdentifiersAndStructuredParameters()
         {
             var source = new LogRecord
