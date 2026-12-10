@@ -576,6 +576,20 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
                     : Builders<TEntityFactory>.Sort.Ascending(timestampSort);
             }
 
+            // EntityBase.Id is a NormalizedId32 serialized as MongoDB's _id.
+            // Preserve the mapped member instead of translating its implicit string conversion.
+            if (sort.Body is UnaryExpression idConversion &&
+                idConversion.NodeType == ExpressionType.Convert &&
+                idConversion.Type == typeof(string) &&
+                idConversion.Operand is MemberExpression idMember &&
+                idMember.Type == typeof(NormalizedId32))
+            {
+                var idSort = Expression.Lambda<Func<TEntityFactory, NormalizedId32>>(idMember, sort.Parameters);
+                return descending
+                    ? Builders<TEntityFactory>.Sort.Descending(idSort)
+                    : Builders<TEntityFactory>.Sort.Ascending(idSort);
+            }
+
             return descending
                 ? Builders<TEntityFactory>.Sort.Descending(sort)
                 : Builders<TEntityFactory>.Sort.Ascending(sort);

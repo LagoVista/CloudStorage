@@ -27,6 +27,25 @@ namespace LagoVista.StorageProvider.Tests.Mongo
             Assert.AreEqual(-1, rendered["LastUpdatedDate"].AsInt32);
         }
 
+        [DataTestMethod]
+        [DataRow(false, 1)]
+        [DataRow(true, -1)]
+        public void NormalizedIdImplicitStringConversion_SortsMongoIdentity(bool descending, int direction)
+        {
+            MongoBsonSerialization.Configure();
+
+            // Mirrors MediaServicesRepo.GetImmediateChildrenAsync.
+            var sort = MongoDocumentStorageClient.CreateSummarySortDefinition<ContractSummaryEntity>(
+                entity => entity.Id, descending);
+
+            var rendered = sort.Render(new RenderArgs<ContractSummaryEntity>(
+                BsonSerializer.LookupSerializer<ContractSummaryEntity>(),
+                BsonSerializer.SerializerRegistry));
+
+            Assert.AreEqual(1, rendered.ElementCount);
+            Assert.AreEqual(direction, rendered["_id"].AsInt32);
+        }
+
         [TestMethod]
         public void StringMemberSort_PreservesNormalAscendingField()
         {
