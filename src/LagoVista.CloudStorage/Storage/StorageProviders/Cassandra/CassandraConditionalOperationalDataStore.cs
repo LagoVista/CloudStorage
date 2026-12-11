@@ -1,4 +1,9 @@
 using Cassandra;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -15,7 +20,7 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Cassandra
     public sealed class CassandraConditionalOperationalDataStore<TRecord> : IConditionalOperationalDataStore<TRecord>
         where TRecord : class, IConditionalOperationalDataRecord, new()
     {
-        private readonly ICassandraSessionFactory _sessionFactory;
+        private readonly ILogger<CassandraConditionalOperationalDataStore<TRecord>> _logger;
         private readonly CassandraOperationalRecordMap<TRecord> _map;
         private readonly CassandraOperationalDataStore<TRecord> _baseStore;
         private PreparedStatement _create;
@@ -24,9 +29,11 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Cassandra
 
         public CassandraConditionalOperationalDataStore(
             ICassandraSessionFactory sessionFactory,
-            OperationalDataStoreOptions<TRecord> options)
+            OperationalDataStoreOptions<TRecord> options,
+            ILogger<CassandraConditionalOperationalDataStore<TRecord>> logger = null)
         {
-            _sessionFactory = sessionFactory ?? throw new ArgumentNullException(nameof(sessionFactory));
+            if (sessionFactory == null) throw new ArgumentNullException(nameof(sessionFactory));
+            _logger = logger ?? NullLogger<CassandraConditionalOperationalDataStore<TRecord>>.Instance;
             _map = new CassandraOperationalRecordMap<TRecord>(options ?? throw new ArgumentNullException(nameof(options)));
             _baseStore = new CassandraOperationalDataStore<TRecord>(sessionFactory, options);
         }
@@ -56,12 +63,11 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Cassandra
 
             StampForCreate(record);
 
-            // Force the normal operational store to create/reconcile the physical table first.
-            await _baseStore.GetAsync(record.OrganizationId, record.Id, cancellationToken).ConfigureAwait(false);
-
-            var session = await _sessionFactory.GetSessionAsync().ConfigureAwait(false);
+            // Ensure schema readiness without fetching and discarding a record.
+            var session = await _baseStore.GetReadySessionAsync().ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
             var prepared = await GetCreateAsync(session).ConfigureAwait(false);
-            var rows = await session.ExecuteAsync(prepared.Bind(_map.Values(record))).ConfigureAwait(false);
+            var rows = await ExecuteMutationAsync(session, prepared.Bind(_map.Values(record)), "create", record.OrganizationId, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
 
             if (WasApplied(rows))
@@ -81,15 +87,15 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Cassandra
             ValidateExpectedVersion(expectedVersion);
             cancellationToken.ThrowIfCancellationRequested();
 
-            await _baseStore.GetAsync(record.OrganizationId, record.Id, cancellationToken).ConfigureAwait(false);
+            var session = await _baseStore.GetReadySessionAsync().ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
 
             record.LastUpdatedDate = DateTime.UtcNow;
             record.Version = checked(expectedVersion + 1);
 
-            var session = await _sessionFactory.GetSessionAsync().ConfigureAwait(false);
             var prepared = await GetReplaceAsync(session).ConfigureAwait(false);
             var values = BuildReplaceValues(record, expectedVersion);
-            var rows = await session.ExecuteAsync(prepared.Bind(values)).ConfigureAwait(false);
+            var rows = await ExecuteMutationAsync(session, prepared.Bind(values), "replace", record.OrganizationId, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
 
             if (WasApplied(rows))
@@ -109,15 +115,14 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Cassandra
             ValidateExpectedVersion(expectedVersion);
             cancellationToken.ThrowIfCancellationRequested();
 
-            await _baseStore.GetAsync(organizationId, id, cancellationToken).ConfigureAwait(false);
-
-            var session = await _sessionFactory.GetSessionAsync().ConfigureAwait(false);
+            var session = await _baseStore.GetReadySessionAsync().ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
             var prepared = await GetDeleteAsync(session).ConfigureAwait(false);
             var values = BuildIdentityValues(organizationId, id)
                 .Concat(new object[] { expectedVersion })
                 .ToArray();
 
-            var rows = await session.ExecuteAsync(prepared.Bind(values)).ConfigureAwait(false);
+            var rows = await ExecuteMutationAsync(session, prepared.Bind(values), "delete", organizationId, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
 
             if (WasApplied(rows))
@@ -125,6 +130,31 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Cassandra
 
             var current = await _baseStore.GetAsync(organizationId, id, cancellationToken).ConfigureAwait(false);
             return new ConditionalMutationResult<TRecord>(false, current);
+        }
+
+        private async Task<RowSet> ExecuteMutationAsync(ISession session, BoundStatement statement,
+            string operation, string organizationId, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var started = Stopwatch.GetTimestamp();
+            try
+            {
+                return await session.ExecuteAsync(statement).ConfigureAwait(false);
+            }
+            catch (WriteTimeoutException ex)
+            {
+                // A timeout does not prove that the conditional mutation was not applied.
+                // Keep the original exception and never turn it into a normal CAS rejection.
+                using (var sha = SHA256.Create())
+                {
+                    var fingerprint = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(organizationId))).Replace("-", String.Empty).Substring(0, 16);
+                    var elapsed = (Stopwatch.GetTimestamp() - started) * 1000d / Stopwatch.Frequency;
+                    _logger.LogWarning("Cassandra conditional {Operation} timed out on {Table}; partition {PartitionFingerprint}, consistency {Consistency}, write type {WriteType}, received {Received}, required {Required}, elapsed {ElapsedMs} ms; outcome unknown.",
+                        operation, _map.TableName, fingerprint, ex.ConsistencyLevel, ex.WriteType,
+                        ex.ReceivedAcknowledgements, ex.RequiredAcknowledgements, elapsed);
+                }
+                throw;
+            }
         }
 
         private async Task<PreparedStatement> GetCreateAsync(ISession session)
