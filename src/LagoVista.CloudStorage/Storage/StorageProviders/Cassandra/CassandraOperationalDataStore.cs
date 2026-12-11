@@ -168,7 +168,7 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Cassandra
             return new StoragePageResult<TRecord>(rows.Select(_map.Read).ToList(), next);
         }
 
-        private async Task<ISession> GetReadySessionAsync()
+        internal async Task<ISession> GetReadySessionAsync()
         {
             var session = await _sessionFactory.GetSessionAsync().ConfigureAwait(false);
             if (_schemaReady) return session;
