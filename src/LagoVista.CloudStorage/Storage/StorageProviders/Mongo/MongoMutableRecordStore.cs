@@ -533,10 +533,7 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
                 !typeof(IApplicationDataRecord).IsAssignableFrom(typeof(TRecord)))
                 return;
 
-            if (BsonClassMap.IsClassMapRegistered(typeof(TRecord)))
-                return;
-
-            BsonClassMap.RegisterClassMap<TRecord>(classMap =>
+            BsonClassMap.TryRegisterClassMap<TRecord>(classMap =>
             {
                 classMap.AutoMap();
                 classMap.SetIgnoreExtraElements(true);

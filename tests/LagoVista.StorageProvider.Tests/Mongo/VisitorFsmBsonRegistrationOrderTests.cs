@@ -8,6 +8,9 @@ using MongoDB.Bson.Serialization;
 using MongoDB.Driver;
 using System;
 using System.Reflection;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace LagoVista.StorageProvider.Tests.Mongo
 {
@@ -95,6 +98,61 @@ namespace LagoVista.StorageProvider.Tests.Mongo
             document.Remove("_storageVersion");
             var record = BsonSerializer.Deserialize<NestedFirstState>(document);
             Assert.AreEqual("welcome", record.Key);
+        }
+
+        [TestMethod]
+        public async Task ConcurrentApplicationDataFirst_RegistersOneCompatibleMap()
+        {
+            Assert.IsFalse(BsonClassMap.IsClassMapRegistered(typeof(ConcurrentFirstState)));
+            await InvokeConcurrently(() => InvokeProviderCompatibility<ConcurrentFirstState>());
+
+            Assert.IsTrue(BsonClassMap.LookupClassMap(typeof(ConcurrentFirstState)).IgnoreExtraElements);
+            var record = BsonSerializer.Deserialize<ConcurrentFirstState>(
+                new BsonDocument { { "Key", "welcome" }, { "_storageVersion", "version-1" } });
+            Assert.AreEqual("welcome", record.Key);
+        }
+
+        [TestMethod]
+        public async Task ConcurrentProjectionFirst_RegistersOneCompatibleMap()
+        {
+            Assert.IsFalse(BsonClassMap.IsClassMapRegistered(typeof(ConcurrentProjection)));
+            var method = typeof(MongoDocumentStorageClient).GetMethod("EnsureProjectionClassMap",
+                BindingFlags.NonPublic | BindingFlags.Static);
+            Assert.IsNotNull(method);
+            var closedMethod = method.MakeGenericMethod(typeof(ConcurrentProjection));
+            await InvokeConcurrently(() => closedMethod.Invoke(null, null));
+
+            Assert.IsTrue(BsonClassMap.LookupClassMap(typeof(ConcurrentProjection)).IgnoreExtraElements);
+            var record = BsonSerializer.Deserialize<ConcurrentProjection>(
+                new BsonDocument { { "Key", "welcome" }, { "Unmapped", true } });
+            Assert.AreEqual("welcome", record.Key);
+        }
+
+        private static async Task InvokeConcurrently(Action action)
+        {
+            const int callers = 16;
+            using var barrier = new Barrier(callers);
+            var tasks = Enumerable.Range(0, callers).Select(_ => Task.Factory.StartNew(() =>
+            {
+                if (!barrier.SignalAndWait(TimeSpan.FromSeconds(30)))
+                    throw new TimeoutException("Concurrent registration callers did not reach the barrier.");
+                action();
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
+            await Task.WhenAll(tasks);
+        }
+
+        private sealed class ConcurrentFirstState : IApplicationDataRecord
+        {
+            public NormalizedId32 Id { get; set; }
+            public EntityHeader Organization { get; set; }
+            public UtcTimestamp CreationDate { get; set; }
+            public UtcTimestamp LastUpdatedDate { get; set; }
+            public string Key { get; set; }
+        }
+
+        private sealed class ConcurrentProjection
+        {
+            public string Key { get; set; }
         }
 
         private static void InvokeProviderCompatibility<TRecord>() where TRecord : class

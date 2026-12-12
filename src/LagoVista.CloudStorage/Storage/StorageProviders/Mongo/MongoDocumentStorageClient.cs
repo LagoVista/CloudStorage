@@ -1016,9 +1016,7 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
         private static void EnsureProjectionClassMap<TProjection>()
             where TProjection : class
         {
-            if (BsonClassMap.IsClassMapRegistered(typeof(TProjection))) return;
-
-            BsonClassMap.RegisterClassMap<TProjection>(classMap =>
+            BsonClassMap.TryRegisterClassMap<TProjection>(classMap =>
             {
                 classMap.AutoMap();
                 classMap.SetIgnoreExtraElements(true);
