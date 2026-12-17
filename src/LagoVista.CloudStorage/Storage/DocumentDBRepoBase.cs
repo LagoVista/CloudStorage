@@ -467,7 +467,14 @@ namespace LagoVista.CloudStorage.DocumentDB
             if (_dependencyManager != null)
             {
                 var legacyResult = await _dependencyManager.CheckForDependenciesAsync(doc);
-                var registeredResult = await _dependencyManager.CheckRegisteredReferencesAsync(typeof(TEntity), doc.Id, doc.OwnerOrganization.Id, CancellationToken.None);
+                var registeredResult = DependentObjectCheckResult.NotInUseResult();
+                var ownerOrgId = doc.OwnerOrganization?.Id;
+                if (!String.IsNullOrWhiteSpace(ownerOrgId))
+                    registeredResult = await _dependencyManager.CheckRegisteredReferencesAsync(typeof(TEntity), doc.Id, ownerOrgId, CancellationToken.None);
+                else if (EntityReferenceRegistry.GetRegistrations(typeof(TEntity)).Any())
+                    throw new InvalidOperationException($"Cannot check registered references for ownerless {typeof(TEntity).Name} '{doc.Id}'. An organization scope is required.");
+                // Global records with no registered references have no organization-scoped references to check.
+                // The existing legacy dependency check still applies.
 
                 var dependentObjects = legacyResult.DependentObjects
                     .Concat(registeredResult.DependentObjects)
