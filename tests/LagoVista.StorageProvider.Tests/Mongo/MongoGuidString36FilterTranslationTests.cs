@@ -58,6 +58,52 @@ namespace LagoVista.StorageProvider.Tests.Mongo
         }
 
         [TestMethod]
+        [DataRow("legacy")]
+        [DataRow("normalized")]
+        [DataRow("new")]
+        public void LegacyProductReplacement_MatchesPhysicalIdentityAndPreservesETagPredicate(string existingShape)
+        {
+            var guid = Guid.NewGuid();
+            var relationalId = guid.ToString("D");
+            var normalizedId = guid.ToString("N").ToUpperInvariant();
+            var product = new MongoDepthLegacyGuidEntity
+            {
+                Id = relationalId,
+                EntityType = nameof(MongoDepthLegacyGuidEntity),
+                Name = "Updated product",
+                ETag = "new-etag"
+            };
+            MongoBsonSerialization.ConfigureForType(typeof(MongoDepthLegacyGuidEntity));
+
+            // Reproduce the original mismatch: IIDEntity/EntityBase presents N-format,
+            // but the shadowed Product-style Id is serialized in D-format.
+            Assert.AreEqual(normalizedId, ((EntityBase)product).Id.Value);
+            Assert.AreEqual(relationalId, product.ToBsonDocument()["_id"].AsString);
+
+            var existingId = existingShape == "new" ? null :
+                existingShape == "normalized" ? normalizedId : relationalId;
+            var expectedId = existingId ?? relationalId;
+            var expectedETag = existingId == null ? null : "previous-etag";
+            var (replacement, filter) = MongoDocumentStorageClient.CreateLegacyReplacement(product, existingId, expectedETag);
+            var rendered = filter.Render(new RenderArgs<BsonDocument>(
+                BsonSerializer.LookupSerializer<BsonDocument>(), BsonSerializer.SerializerRegistry));
+
+            Assert.AreEqual(expectedId, rendered["_id"].AsString);
+            Assert.AreEqual(expectedId, replacement["_id"].AsString);
+            Assert.AreEqual(expectedId, replacement["StoredId"].AsString);
+            Assert.AreEqual(nameof(MongoDepthLegacyGuidEntity), rendered["EntityType"].AsString);
+            Assert.AreEqual("new-etag", replacement["ETag"].AsString);
+            if (expectedETag == null)
+                Assert.IsFalse(rendered.Contains("ETag"));
+            else
+                Assert.AreEqual(expectedETag, rendered["ETag"].AsString);
+
+            var reopened = BsonSerializer.Deserialize<MongoDepthLegacyGuidEntity>(replacement);
+            Assert.AreEqual(relationalId, reopened.Id);
+            Assert.AreEqual(normalizedId, ((EntityBase)reopened).Id.Value);
+        }
+
+        [TestMethod]
         public void OrdinaryStringComparison_RemainsUnchanged()
         {
             Expression<Func<ProductQueryDocument, bool>> query =

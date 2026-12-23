@@ -188,18 +188,8 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
                 {
                     // The CLR identity is canonical N, but an opted-in entity (such as ProductEntity)
                     // can serialize a relational D-format Id. Keep the existing physical Mongo key.
-                    var replacement = item.ToBsonDocument(typeof(TEntity));
-                    var storedId = await FindLegacyStoredIdAsync<TEntity>(item.Id.Value).ConfigureAwait(false)
-                        ?? replacement["_id"].AsString;
-                    replacement["_id"] = storedId;
-                    if (replacement.Contains(nameof(EntityBase.StoredId)))
-                        replacement[nameof(EntityBase.StoredId)] = storedId;
-
-                    var storedFilter = Builders<BsonDocument>.Filter.Eq("_id", storedId) &
-                        Builders<BsonDocument>.Filter.Eq("EntityType", typeof(TEntity).Name);
-                    if (!String.IsNullOrWhiteSpace(eTag))
-                        storedFilter &= Builders<BsonDocument>.Filter.Eq("ETag", eTag);
-
+                    var existingId = await FindLegacyStoredIdAsync<TEntity>(item.Id.Value).ConfigureAwait(false);
+                    var (replacement, storedFilter) = CreateLegacyReplacement(item, existingId, eTag);
                     result = await GetBsonCollection(collection.CollectionNamespace.CollectionName)
                         .ReplaceOneAsync(storedFilter, replacement, options).ConfigureAwait(false);
                 }
@@ -219,6 +209,24 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
                 if (item.ETag != priorETag && !String.IsNullOrWhiteSpace(eTag)) item.ETag = priorETag;
                 throw;
             }
+        }
+
+        internal static (BsonDocument Replacement, FilterDefinition<BsonDocument> Filter) CreateLegacyReplacement<TEntity>(
+            TEntity item, string existingId, string expectedETag) where TEntity : class
+        {
+            MongoBsonSerialization.ConfigureForType(typeof(TEntity));
+            var replacement = item.ToBsonDocument(typeof(TEntity));
+            var storedId = existingId ?? replacement["_id"].AsString;
+            replacement["_id"] = storedId;
+            if (replacement.Contains(nameof(EntityBase.StoredId)))
+                replacement[nameof(EntityBase.StoredId)] = storedId;
+
+            var filter = Builders<BsonDocument>.Filter.Eq("_id", storedId) &
+                Builders<BsonDocument>.Filter.Eq("EntityType", typeof(TEntity).Name);
+            if (!String.IsNullOrWhiteSpace(expectedETag))
+                filter &= Builders<BsonDocument>.Filter.Eq("ETag", expectedETag);
+
+            return (replacement, filter);
         }
 
         private static bool AllowsLegacyGuidDocumentId<TEntity>() =>
