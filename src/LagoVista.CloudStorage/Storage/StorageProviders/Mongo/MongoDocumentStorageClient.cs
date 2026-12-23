@@ -149,7 +149,12 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
             item.ETag = CreateETag();
             try
             {
-                await GetCollection<TEntity>().InsertOneAsync(item).ConfigureAwait(false);
+                var collection = GetCollection<TEntity>();
+                if (AllowsLegacyGuidDocumentId<TEntity>() &&
+                    await FindLegacyStoredIdAsync<TEntity>(item.Id.Value).ConfigureAwait(false) != null)
+                    throw new ContentModifiedException { EntityType = typeof(TEntity).Name, Id = item.Id };
+
+                await collection.InsertOneAsync(item).ConfigureAwait(false);
                 return new OperationResponse<TEntity>(item);
             }
             catch (MongoWriteException ex) when (ex.WriteError?.Category == ServerErrorCategory.DuplicateKey)
@@ -176,7 +181,32 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
             item.ETag = CreateETag();
             try
             {
-                var result = await GetCollection<TEntity>().ReplaceOneAsync(filter, item, new ReplaceOptions { IsUpsert = String.IsNullOrWhiteSpace(eTag) }).ConfigureAwait(false);
+                ReplaceOneResult result;
+                var collection = GetCollection<TEntity>();
+                var options = new ReplaceOptions { IsUpsert = String.IsNullOrWhiteSpace(eTag) };
+                if (AllowsLegacyGuidDocumentId<TEntity>())
+                {
+                    // The CLR identity is canonical N, but an opted-in entity (such as ProductEntity)
+                    // can serialize a relational D-format Id. Keep the existing physical Mongo key.
+                    var replacement = item.ToBsonDocument(typeof(TEntity));
+                    var storedId = await FindLegacyStoredIdAsync<TEntity>(item.Id.Value).ConfigureAwait(false)
+                        ?? replacement["_id"].AsString;
+                    replacement["_id"] = storedId;
+                    if (replacement.Contains(nameof(EntityBase.StoredId)))
+                        replacement[nameof(EntityBase.StoredId)] = storedId;
+
+                    var storedFilter = Builders<BsonDocument>.Filter.Eq("_id", storedId) &
+                        Builders<BsonDocument>.Filter.Eq("EntityType", typeof(TEntity).Name);
+                    if (!String.IsNullOrWhiteSpace(eTag))
+                        storedFilter &= Builders<BsonDocument>.Filter.Eq("ETag", eTag);
+
+                    result = await GetBsonCollection(collection.CollectionNamespace.CollectionName)
+                        .ReplaceOneAsync(storedFilter, replacement, options).ConfigureAwait(false);
+                }
+                else
+                {
+                    result = await collection.ReplaceOneAsync(filter, item, options).ConfigureAwait(false);
+                }
                 if (!String.IsNullOrWhiteSpace(eTag) && result.MatchedCount == 0)
                 {
                     item.ETag = priorETag;
@@ -191,6 +221,37 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
             }
         }
 
+        private static bool AllowsLegacyGuidDocumentId<TEntity>() =>
+            Attribute.IsDefined(typeof(TEntity), typeof(AllowLegacyGuidDocumentIdAttribute), inherit: true);
+
+        private async Task<string> FindLegacyStoredIdAsync<TEntity>(string id) where TEntity : class
+        {
+            // Only opted-in entity types may have either physical representation of a GUID.
+            if (!Guid.TryParse(id, out var guid)) return null;
+
+            var collection = GetBsonCollection(_collectionNameResolver.Resolve(_settings.DatabaseName, typeof(TEntity), null));
+            var filter = Builders<BsonDocument>.Filter.In("_id", new[]
+            {
+                guid.ToString("D"), guid.ToString("N").ToUpperInvariant()
+            }) & Builders<BsonDocument>.Filter.Eq("EntityType", typeof(TEntity).Name);
+            var matches = await collection.Find(filter)
+                .Project<BsonDocument>(Builders<BsonDocument>.Projection.Include("_id"))
+                .Limit(2).ToListAsync().ConfigureAwait(false);
+
+            if (matches.Count > 1)
+                throw new InvalidOperationException($"Multiple Mongo documents for {typeof(TEntity).Name} identity '{id}'.");
+
+            return matches.Count == 0 ? null : matches[0]["_id"].AsString;
+        }
+
+        private async Task<string> ResolveStoredIdAsync<TEntity>(string id) where TEntity : class
+        {
+            var normalized = NormalizeStoredId<TEntity>(id);
+            return AllowsLegacyGuidDocumentId<TEntity>()
+                ? await FindLegacyStoredIdAsync<TEntity>(normalized).ConfigureAwait(false) ?? normalized
+                : normalized;
+        }
+
         private static string NormalizeStoredId<TEntity>(string id)
         {
             if (String.IsNullOrWhiteSpace(id)) throw new ArgumentException("Document id is required.", nameof(id));
@@ -198,8 +259,7 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
             if (NormalizedId32.IsNormalizedId32(id))
                 return id;
 
-            if (Attribute.IsDefined(typeof(TEntity), typeof(AllowLegacyGuidDocumentIdAttribute), inherit: true) &&
-                GuidString36.IsStrictLowerD(id))
+            if (AllowsLegacyGuidDocumentId<TEntity>() && GuidString36.IsStrictLowerD(id))
                 return id;
 
             if (Guid.TryParse(id, out var guid))
@@ -212,7 +272,7 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
             where TEntity : class, IIDEntity, IKeyedEntity, IOwnedEntity, INamedEntity, INoSQLEntity, IAuditableEntity
         {
             var filter = Builders<TEntity>.Filter.And(
-                Builders<TEntity>.Filter.Eq("_id", NormalizeStoredId<TEntity>(id)),
+                Builders<TEntity>.Filter.Eq("_id", await ResolveStoredIdAsync<TEntity>(id).ConfigureAwait(false)),
                 Builders<TEntity>.Filter.Eq(item => item.EntityType, typeof(TEntity).Name));
 
             var entity = await GetCollection<TEntity>().Find(filter).FirstOrDefaultAsync().ConfigureAwait(false);
@@ -230,7 +290,7 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
             where TEntity : class, IIDEntity, IKeyedEntity, IOwnedEntity, INamedEntity, INoSQLEntity, IAuditableEntity
         {
             var filter = Builders<TEntity>.Filter.And(
-                Builders<TEntity>.Filter.Eq("_id", NormalizeStoredId<TEntity>(id)),
+                Builders<TEntity>.Filter.Eq("_id", await ResolveStoredIdAsync<TEntity>(id).ConfigureAwait(false)),
                 Builders<TEntity>.Filter.Eq(item => item.EntityType, typeof(TEntity).Name));
 
             var document = await GetCollection<TEntity>().FindOneAndDeleteAsync(filter).ConfigureAwait(false);
@@ -246,8 +306,9 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
             if (request.Steps == null || request.Steps.Count == 0) throw new ArgumentException("Patch request must contain at least one step.", nameof(request));
 
             var collection = GetCollection<TEntity>();
+            var storedId = await ResolveStoredIdAsync<TEntity>(request.Id).ConfigureAwait(false);
             var filter = Builders<TEntity>.Filter.And(
-                Builders<TEntity>.Filter.Eq("_id", NormalizeStoredId<TEntity>(request.Id)),
+                Builders<TEntity>.Filter.Eq("_id", storedId),
                 Builders<TEntity>.Filter.Eq(item => item.EntityType, typeof(TEntity).Name));
             if (!String.IsNullOrWhiteSpace(request.ETag)) filter &= Builders<TEntity>.Filter.Eq(item => item.ETag, request.ETag);
 
@@ -259,7 +320,7 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
                 if (!String.IsNullOrWhiteSpace(request.ETag))
                 {
                     var existsFilter = Builders<TEntity>.Filter.And(
-                        Builders<TEntity>.Filter.Eq("_id", NormalizeStoredId<TEntity>(request.Id)),
+                        Builders<TEntity>.Filter.Eq("_id", storedId),
                         Builders<TEntity>.Filter.Eq(item => item.EntityType, typeof(TEntity).Name));
 
                     var exists = await collection.Find(existsFilter).AnyAsync().ConfigureAwait(false);

@@ -6,7 +6,9 @@ using LagoVista.CloudStorage.Storage.StorageProviders;
 using LagoVista.CloudStorage.Storage.StorageProviders.Mongo;
 using LagoVista.Core.Exceptions;
 using LagoVista.Core.Models;
+using LagoVista.Core;
 using LagoVista.Core.Models.UIMetaData;
+using MongoDB.Bson;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using MongoDB.Driver;
 using Newtonsoft.Json.Linq;
@@ -51,6 +53,69 @@ namespace LagoVista.StorageProvider.Tests.Mongo
         {
             if (_cleanupClient != null && _settings != null && !String.IsNullOrWhiteSpace(_settings.DatabaseName))
                 await _cleanupClient.DropDatabaseAsync(_settings.DatabaseName);
+        }
+
+        [TestMethod]
+        public async Task LegacyGuidEntity_CreateAndRepeatedUpdate_PreserveRelationalIdentity()
+        {
+            var guid = Guid.NewGuid();
+            var entity = new MongoDepthLegacyGuidEntity
+            {
+                Id = guid.ToString("D"),
+                EntityType = nameof(MongoDepthLegacyGuidEntity),
+                Name = "New product"
+            };
+            await _client.CreateDocumentAsync(entity);
+            await AssertLegacyIdentityRoundTrip(guid, guid.ToString("D"));
+        }
+
+        [TestMethod]
+        public async Task LegacyGuidEntity_ExistingNormalizedAndDashedRecords_KeepTheirPhysicalId()
+        {
+            foreach (var dashed in new[] { true, false })
+            {
+                var guid = Guid.NewGuid();
+                var physicalId = dashed ? guid.ToString("D") : guid.ToString("N").ToUpperInvariant();
+                await _client.UpsertRawDocumentAsync(nameof(MongoDepthLegacyGuidEntity), physicalId,
+                    new JObject { ["Name"] = "Existing product", ["StoredId"] = physicalId }.ToString());
+                await AssertLegacyIdentityRoundTrip(guid, physicalId);
+            }
+        }
+
+        private async Task AssertLegacyIdentityRoundTrip(Guid guid, string physicalId)
+        {
+            var relationalId = guid.ToString("D");
+            var normalizedId = guid.ToString("N").ToUpperInvariant();
+            var loaded = await _client.GetDocumentAsync<MongoDepthLegacyGuidEntity>(relationalId);
+            Assert.AreEqual(relationalId, loaded.Id);
+            Assert.AreEqual(normalizedId, ((EntityBase)loaded).Id.Value);
+
+            var staleETag = loaded.ETag;
+            loaded.Name = "Updated";
+            // Cache/JSON round-trips can supply the relational identity even for a normalized physical record.
+            loaded.Id = relationalId;
+            await _client.UpsertDocumentAsync(loaded, staleETag);
+            Assert.AreNotEqual(staleETag, loaded.ETag);
+            await Assert.ThrowsExactlyAsync<ContentModifiedException>(() => _client.UpsertDocumentAsync(loaded, staleETag));
+
+            var reopened = await _client.GetDocumentAsync<MongoDepthLegacyGuidEntity>(normalizedId);
+            Assert.AreEqual("Updated", reopened.Name);
+            reopened.Name = "Updated again";
+            await _client.UpsertDocumentAsync(reopened);
+
+            var final = await _client.GetDocumentAsync<MongoDepthLegacyGuidEntity>(relationalId);
+            Assert.AreEqual("Updated again", final.Name);
+            Assert.AreEqual(relationalId, final.Id);
+            Assert.AreEqual(normalizedId, ((EntityBase)final).Id.Value);
+
+            var collectionName = new DocumentCollectionNameResolver().Resolve(_settings.DatabaseName, typeof(MongoDepthLegacyGuidEntity), null);
+            var collection = _cleanupClient.GetDatabase(_settings.DatabaseName).GetCollection<BsonDocument>(collectionName);
+            var documents = await collection.Find(Builders<BsonDocument>.Filter.In("_id", new[] { relationalId, normalizedId })).ToListAsync();
+            Assert.AreEqual(1, documents.Count);
+            Assert.AreEqual(physicalId, documents.Single()["_id"].AsString);
+            Assert.AreEqual(physicalId, documents.Single()["StoredId"].AsString);
+
+            await Assert.ThrowsExactlyAsync<ContentModifiedException>(() => _client.CreateDocumentAsync(final));
         }
 
         [TestMethod]
@@ -323,6 +388,17 @@ namespace LagoVista.StorageProvider.Tests.Mongo
         }
 
         private static string NewId() => Guid.NewGuid().ToString("N").ToUpperInvariant();
+    }
+
+    // Mirrors the ProductEntity legacy GUID contract without a dependency on Products.
+    [AllowLegacyGuidDocumentId]
+    internal sealed class MongoDepthLegacyGuidEntity : EntityBase
+    {
+        public new string Id
+        {
+            get => Guid.Parse(StoredId).ToString("D");
+            set => StoredId = Guid.Parse(value).ToString("D");
+        }
     }
 
     internal sealed class MongoDepthDocumentEntity : EntityBase
