@@ -69,6 +69,8 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
 
             var recordIds = manifest.RecordIds ?? Array.Empty<string>();
             var excluded = new HashSet<string>(manifest.ExcludedFields ?? Array.Empty<string>(), StringComparer.Ordinal);
+            excluded.Remove(Version);
+            excluded.Remove(Expiration);
             if (excluded.Any(field => String.IsNullOrWhiteSpace(field) || field.Contains(".") ||
                 field.StartsWith("$", StringComparison.Ordinal) || field == "_id" || field == "Organization"))
                 throw new ArgumentException("Exclusions must be top-level destination-owned fields, not identity or organization.", nameof(manifest));
@@ -88,6 +90,21 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
             var destination = await destinationCollection.Find(destinationScope)
                 .ToListAsync(cancellationToken).ConfigureAwait(false);
 
+            return await ApplySnapshotAsync(result, source, destination, _destinationOrganization, excluded,
+                (document, token) => destinationCollection.InsertOneAsync(document, cancellationToken: token),
+                async (filter, document, token) => (await destinationCollection.ReplaceOneAsync(filter, document,
+                    cancellationToken: token).ConfigureAwait(false)).MatchedCount == 1,
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        // Keep snapshot comparison deterministic; the caller supplies Mongo's conditional writes.
+        internal static async Task<ApplicationDataReplicationResult> ApplySnapshotAsync(
+            ApplicationDataReplicationResult result, IReadOnlyList<BsonDocument> source,
+            IReadOnlyList<BsonDocument> destination, BsonDocument destinationOrganization,
+            ISet<string> excluded, Func<BsonDocument, CancellationToken, Task> insert,
+            Func<BsonDocument, BsonDocument, CancellationToken, Task<bool>> replace,
+            CancellationToken cancellationToken = default)
+        {
             var byId = destination.ToDictionary(record => record["_id"], record => record);
             var sourceIds = new HashSet<BsonValue>(source.Select(record => record["_id"]));
 
@@ -104,7 +121,11 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
                 {
                     byId.TryGetValue(id, out var current);
                     var desired = (BsonDocument)record.DeepClone();
-                    desired["Organization"] = _destinationOrganization.DeepClone();
+                    desired["Organization"] = destinationOrganization.DeepClone();
+                    desired.Remove(Version);
+                    desired.Remove(Expiration);
+                    foreach (var field in excluded)
+                        desired.Remove(field);
                     // Never import provider tokens or destination-local values. Preserve local fields on update.
                     if (current != null)
                     {
@@ -125,17 +146,15 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
                     if (current == null)
                     {
                         // Insert, never upsert: an existing ID outside the destination org must not be overwritten.
-                        await destinationCollection.InsertOneAsync(desired, cancellationToken: cancellationToken).ConfigureAwait(false);
+                        await insert(desired, cancellationToken).ConfigureAwait(false);
                         result.Created.Add(key);
                     }
                     else
                     {
-                        var filter = new BsonDocument("_id", id).Add(OrganizationPath, _destinationOrganizationId);
+                        var filter = new BsonDocument("_id", id).Add(OrganizationPath, destinationOrganization["Id"]);
                         filter[Version] = current.TryGetValue(Version, out var version)
                             ? version : new BsonDocument("$exists", false);
-                        var write = await destinationCollection.ReplaceOneAsync(filter, desired,
-                            cancellationToken: cancellationToken).ConfigureAwait(false);
-                        if (write.MatchedCount == 1)
+                        if (await replace(filter, desired, cancellationToken).ConfigureAwait(false))
                             result.Updated.Add(key);
                         else
                             result.Failed[key] = "destination_changed_during_replication";
@@ -153,7 +172,7 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
             return result;
         }
 
-        private static BsonDocument Scope(string organizationId, string[] recordIds)
+        internal static BsonDocument Scope(string organizationId, string[] recordIds)
         {
             var filter = new BsonDocument(OrganizationPath, organizationId);
             if (recordIds.Length > 0)

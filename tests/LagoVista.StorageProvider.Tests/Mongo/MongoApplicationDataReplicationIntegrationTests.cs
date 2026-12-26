@@ -28,7 +28,7 @@ namespace LagoVista.StorageProvider.Tests.Mongo
         public void Setup()
         {
             // Same isolated Mongo test service as existing ApplicationData integration tests.
-            _client = new MongoClient("mongodb://nuviot-test:nuviot-test-password@localhost:27018/?authSource=admin");
+            _client = new MongoClient("mongodb://nuviot-test:nuviot-test-password@localhost:27018/?authSource=admin&serverSelectionTimeoutMS=5000");
             var suffix = Guid.NewGuid().ToString("N");
             _source = _client.GetDatabase("replication_source_" + suffix);
             _destination = _client.GetDatabase("replication_destination_" + suffix);
