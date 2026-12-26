@@ -116,6 +116,44 @@ namespace LagoVista.StorageProvider.Tests.Mongo
             Assert.AreEqual(0, result.Created.Count + result.Updated.Count + result.Unchanged.Count);
         }
 
+        [TestMethod]
+        public async Task PreviewUsesManifestScopeAndNeverMutatesSnapshots()
+        {
+            var changed = Record(ModelId, SourceOrg);
+            changed["Definition"] = new BsonDocument("Revision", 2);
+            var old = Record(ModelId, DestinationOrg);
+            old["Definition"] = new BsonDocument("Revision", 1);
+            var created = Record("new", SourceOrg);
+            var unchanged = Record("same", SourceOrg);
+            var same = Record("same", DestinationOrg);
+            var foreignSource = Record("foreign-source", "unrelated");
+            var foreignDestination = Record("foreign-destination", "unrelated");
+            var extra = Record("extra", DestinationOrg);
+            var source = new[] { changed, created, unchanged, foreignSource };
+            var destination = new[] { old, same, extra, foreignDestination };
+            var sourceBefore = source.Select(record => record.DeepClone()).ToArray();
+            var destinationBefore = destination.Select(record => record.DeepClone()).ToArray();
+            var manifest = new ApplicationDataReplicationManifest
+            {
+                CollectionName = "RegistryModelRecord", Enabled = true,
+                RecordIds = new[] { ModelId, "new", "same", "extra", "foreign-source", "foreign-destination" }
+            };
+            var preview = await MongoApplicationDataReplication.PreviewSnapshotAsync(manifest, source, SourceOrg,
+                destination, Organization(DestinationOrg));
+            Assert.IsTrue(preview.IsPreview);
+            CollectionAssert.AreEqual(new[] { ModelId }, preview.Updated);
+            CollectionAssert.AreEqual(new[] { "new" }, preview.Created);
+            CollectionAssert.AreEqual(new[] { "same" }, preview.Unchanged);
+            CollectionAssert.AreEqual(new[] { "extra" }, preview.DestinationOnly);
+            Assert.AreEqual(0, preview.Failed.Count);
+            CollectionAssert.AreEqual(sourceBefore, source);
+            CollectionAssert.AreEqual(destinationBefore, destination);
+            manifest.Enabled = false;
+            var disabled = await MongoApplicationDataReplication.PreviewSnapshotAsync(manifest, source, SourceOrg,
+                destination, Organization(DestinationOrg));
+            Assert.AreEqual(0, disabled.Created.Count + disabled.Updated.Count + disabled.Unchanged.Count + disabled.DestinationOnly.Count);
+        }
+
         private static BsonDocument Organization(string id) => new BsonDocument("Id", id);
         private static BsonDocument Record(string id, string org) => new BsonDocument
         {

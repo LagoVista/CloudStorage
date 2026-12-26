@@ -1,3 +1,5 @@
+using LagoVista.Core;
+using LagoVista.Core.Models;
 using MongoDB.Bson;
 using MongoDB.Driver;
 using System;
@@ -10,8 +12,12 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
 {
     /// <summary>Trusted, opt-in collection configuration. An empty RecordIds list scopes to the entire configured organization.
     /// ExcludedFields are top-level BSON field names, owned by the destination.</summary>
-    public sealed class ApplicationDataReplicationManifest
+    public sealed class ApplicationDataReplicationManifest : IApplicationDataRecord
     {
+        public NormalizedId32 Id { get; set; }
+        public EntityHeader Organization { get; set; }
+        public UtcTimestamp CreationDate { get; set; }
+        public UtcTimestamp LastUpdatedDate { get; set; }
         public string CollectionName { get; set; }
         public bool Enabled { get; set; }
         public string[] RecordIds { get; set; } = Array.Empty<string>();
@@ -21,6 +27,7 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
     public sealed class ApplicationDataReplicationResult
     {
         public string CollectionName { get; internal set; }
+        public bool IsPreview { get; internal set; }
         public List<string> Created { get; } = new List<string>();
         public List<string> Updated { get; } = new List<string>();
         public List<string> Unchanged { get; } = new List<string>();
@@ -64,30 +71,11 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
             if (manifest == null) throw new ArgumentNullException(nameof(manifest));
             var result = new ApplicationDataReplicationResult { CollectionName = manifest.CollectionName };
             if (!manifest.Enabled) return result;
-            if (String.IsNullOrWhiteSpace(manifest.CollectionName))
-                throw new ArgumentException("Collection name is required.", nameof(manifest));
-
+            var excluded = GetExcludedFields(manifest);
             var recordIds = manifest.RecordIds ?? Array.Empty<string>();
-            var excluded = new HashSet<string>(manifest.ExcludedFields ?? Array.Empty<string>(), StringComparer.Ordinal);
-            excluded.Remove(Version);
-            excluded.Remove(Expiration);
-            if (excluded.Any(field => String.IsNullOrWhiteSpace(field) || field.Contains(".") ||
-                field.StartsWith("$", StringComparison.Ordinal) || field == "_id" || field == "Organization"))
-                throw new ArgumentException("Exclusions must be top-level destination-owned fields, not identity or organization.", nameof(manifest));
-
-            var sourceCollection = _source.GetCollection<BsonDocument>(manifest.CollectionName);
+            var source = await ReadSourceAsync(_source, _sourceOrganizationId, manifest, cancellationToken).ConfigureAwait(false);
             var destinationCollection = _destination.GetCollection<BsonDocument>(manifest.CollectionName);
-            var sourceScope = Scope(_sourceOrganizationId, recordIds);
-            var destinationScope = Scope(_destinationOrganizationId, recordIds);
-
-            // Only approved source fields enter the replication payload.
-            var projection = new BsonDocument(Version, 0).Add(Expiration, 0);
-            foreach (var field in excluded)
-                projection[field] = 0;
-
-            var source = await sourceCollection.Find(sourceScope).Project<BsonDocument>(projection)
-                .ToListAsync(cancellationToken).ConfigureAwait(false);
-            var destination = await destinationCollection.Find(destinationScope)
+            var destination = await destinationCollection.Find(Scope(_destinationOrganizationId, recordIds))
                 .ToListAsync(cancellationToken).ConfigureAwait(false);
 
             return await ApplySnapshotAsync(result, source, destination, _destinationOrganization, excluded,
@@ -95,6 +83,76 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
                 async (filter, document, token) => (await destinationCollection.ReplaceOneAsync(filter, document,
                     cancellationToken: token).ConfigureAwait(false)).MatchedCount == 1,
                 cancellationToken).ConfigureAwait(false);
+        }
+
+        /// <summary>Read an approved manifest scope from the caller's configured ApplicationData database.
+        /// No destination connection or writes are required. Provider-owned and excluded fields are not exported.</summary>
+        public static async Task<IReadOnlyList<BsonDocument>> ReadSourceAsync(IMongoDatabase source,
+            string sourceOrganizationId, ApplicationDataReplicationManifest manifest,
+            CancellationToken cancellationToken = default)
+        {
+            if (source == null) throw new ArgumentNullException(nameof(source));
+            if (manifest == null) throw new ArgumentNullException(nameof(manifest));
+            if (!manifest.Enabled) return Array.Empty<BsonDocument>();
+            if (String.IsNullOrWhiteSpace(sourceOrganizationId))
+                throw new ArgumentException("Source organization is required.", nameof(sourceOrganizationId));
+            var excluded = GetExcludedFields(manifest);
+            var projection = new BsonDocument(Version, 0).Add(Expiration, 0);
+            foreach (var field in excluded)
+                projection[field] = 0;
+            return await source.GetCollection<BsonDocument>(manifest.CollectionName)
+                .Find(Scope(sourceOrganizationId, manifest.RecordIds ?? Array.Empty<string>()))
+                .Project<BsonDocument>(projection).ToListAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        /// <summary>Compare two read-only snapshots. Created and Updated identify proposed writes only.
+        /// Scope both snapshots to the trusted organizations and the configured record IDs.</summary>
+        public static Task<ApplicationDataReplicationResult> PreviewSnapshotAsync(ApplicationDataReplicationManifest manifest,
+            IReadOnlyList<BsonDocument> source, string sourceOrganizationId,
+            IReadOnlyList<BsonDocument> destination, BsonDocument destinationOrganization,
+            CancellationToken cancellationToken = default)
+        {
+            if (manifest == null) throw new ArgumentNullException(nameof(manifest));
+            var result = new ApplicationDataReplicationResult { CollectionName = manifest.CollectionName, IsPreview = true };
+            if (!manifest.Enabled) return Task.FromResult(result);
+            if (source == null) throw new ArgumentNullException(nameof(source));
+            if (destination == null) throw new ArgumentNullException(nameof(destination));
+            if (String.IsNullOrWhiteSpace(sourceOrganizationId))
+                throw new ArgumentException("Source organization is required.", nameof(sourceOrganizationId));
+            if (destinationOrganization == null || !destinationOrganization.TryGetValue("Id", out var id)
+                || !id.IsString || String.IsNullOrWhiteSpace(id.AsString))
+                throw new ArgumentException("Destination organization is required.", nameof(destinationOrganization));
+            var excluded = GetExcludedFields(manifest);
+            var recordIds = new HashSet<string>(manifest.RecordIds ?? Array.Empty<string>(), StringComparer.Ordinal);
+            return ApplySnapshotAsync(result, ScopeSnapshot(source, sourceOrganizationId, recordIds),
+                ScopeSnapshot(destination, id.AsString, recordIds), destinationOrganization, excluded,
+                null, null, cancellationToken);
+        }
+
+        private static IReadOnlyList<BsonDocument> ScopeSnapshot(IReadOnlyList<BsonDocument> records,
+            string organizationId, ISet<string> recordIds)
+        {
+            return records.Where(record => record.TryGetValue("Organization", out var owner) &&
+                owner.IsBsonDocument && owner.AsBsonDocument.TryGetValue("Id", out var id) &&
+                id.IsString && id.AsString == organizationId &&
+                record.TryGetValue("_id", out var recordId) && recordId.IsString &&
+                (recordIds.Count == 0 || recordIds.Contains(recordId.AsString))).ToList();
+        }
+
+        private static HashSet<string> GetExcludedFields(ApplicationDataReplicationManifest manifest)
+        {
+            if (String.IsNullOrWhiteSpace(manifest.CollectionName))
+                throw new ArgumentException("Collection name is required.", nameof(manifest));
+            if (manifest.CollectionName.StartsWith("system.", StringComparison.OrdinalIgnoreCase) ||
+                String.Equals(manifest.CollectionName, nameof(ApplicationDataReplicationManifest), StringComparison.Ordinal))
+                throw new ArgumentException("System and manifest collections cannot be replicated.", nameof(manifest));
+            var excluded = new HashSet<string>(manifest.ExcludedFields ?? Array.Empty<string>(), StringComparer.Ordinal);
+            excluded.Remove(Version);
+            excluded.Remove(Expiration);
+            if (excluded.Any(field => String.IsNullOrWhiteSpace(field) || field.Contains(".") ||
+                field.StartsWith("$", StringComparison.Ordinal) || field == "_id" || field == "Organization"))
+                throw new ArgumentException("Exclusions must be top-level destination-owned fields, not identity or organization.", nameof(manifest));
+            return excluded;
         }
 
         // Keep snapshot comparison deterministic; the caller supplies Mongo's conditional writes.
@@ -140,6 +198,13 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
                             result.Unchanged.Add(key);
                             continue;
                         }
+                    }
+
+                    if (result.IsPreview)
+                    {
+                        if (current == null) result.Created.Add(key);
+                        else result.Updated.Add(key);
+                        continue;
                     }
 
                     desired[Version] = Guid.NewGuid().ToString("N");
