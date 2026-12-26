@@ -129,6 +129,30 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
                 null, null, cancellationToken);
         }
 
+        // The caller has verified the signed snapshot and loaded the complete destination
+        // (including local fields and concurrency tokens) used for its conflict check.
+        public static Task<ApplicationDataReplicationResult> ApplyScopedSnapshotAsync(
+            ApplicationDataReplicationManifest manifest, IReadOnlyList<BsonDocument> source,
+            string sourceOrganizationId, IReadOnlyList<BsonDocument> destination,
+            BsonDocument destinationOrganization, IMongoDatabase database, CancellationToken ct)
+        {
+            if (!manifest.Enabled || String.IsNullOrWhiteSpace(sourceOrganizationId) ||
+                String.IsNullOrWhiteSpace(destinationOrganization["Id"].AsString))
+                throw new ArgumentException("Enabled manifest and both organizations required.");
+            var excluded = GetExcludedFields(manifest);
+            var ids = new HashSet<string>(manifest.RecordIds ?? Array.Empty<string>(), StringComparer.Ordinal);
+            var collection = database.GetCollection<BsonDocument>(manifest.CollectionName);
+            var result = new ApplicationDataReplicationResult { CollectionName = manifest.CollectionName };
+            var local = ScopeSnapshot(destination, destinationOrganization["Id"].AsString, ids)
+                .Select(x => (BsonDocument)x.DeepClone()).ToArray();
+            foreach (var row in local) row["Organization"] = destinationOrganization.DeepClone();
+            return ApplySnapshotAsync(result, ScopeSnapshot(source, sourceOrganizationId, ids),
+                local, destinationOrganization, excluded,
+                (row, token) => collection.InsertOneAsync(row, cancellationToken: token),
+                async (filter, row, token) => (await collection.ReplaceOneAsync(filter, row,
+                    cancellationToken: token).ConfigureAwait(false)).MatchedCount == 1, ct);
+        }
+
         private static IReadOnlyList<BsonDocument> ScopeSnapshot(IReadOnlyList<BsonDocument> records,
             string organizationId, ISet<string> recordIds)
         {
