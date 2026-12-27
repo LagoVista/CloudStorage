@@ -41,6 +41,7 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
         private readonly IMongoStorageClientFactory _clientFactory;
         private readonly IAdminLogger _logger;
         private readonly IRuntimeControlService _runtimeControls;
+        private readonly TrackedReplicationEntities _replicationTracking;
         public string DatabaseName => _settings.DatabaseName;
 
         public MongoDocumentStorageClient(
@@ -48,14 +49,35 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
             IDocumentCollectionNameResolver collectionNameResolver,
             IMongoStorageClientFactory clientFactory,
             IAdminLogger logger = null,
-            IRuntimeControlService runtimeControls = null)
+            IRuntimeControlService runtimeControls = null,
+            TrackedReplicationEntities replicationTracking = null)
         {
             _settings = settings ?? throw new ArgumentNullException(nameof(settings));
             _collectionNameResolver = collectionNameResolver ?? throw new ArgumentNullException(nameof(collectionNameResolver));
             _clientFactory = clientFactory ?? throw new ArgumentNullException(nameof(clientFactory));
             _logger = logger;
             _runtimeControls = runtimeControls;
+            _replicationTracking = replicationTracking;
             MongoBsonSerialization.Configure();
+        }
+
+        private async Task TrackSavedAsync<TEntity>(TEntity item) where TEntity : class, IIDEntity, IOwnedEntity
+        {
+            var org = item.OwnerOrganization?.Id;
+            if (_replicationTracking?.IsSource(org) != true) return;
+            try
+            {
+                var result = await _replicationTracking.RecordSavedAsync(org, TrackedReplicationEntities.EntityBase,
+                    typeof(TEntity).Name, item.Id.Value, item.ToBsonDocument(typeof(TEntity))).ConfigureAwait(false);
+                if (result.MissingMedia.Count + result.MissingLibraries.Count > 0)
+                    _logger?.AddCustomEvent(LogLevel.Warning, "ReplicationTrackingMissingReference",
+                        $"Missing media or library references for {typeof(TEntity).Name} {item.Id.Value}.");
+            }
+            catch (Exception ex)
+            {
+                _logger?.AddCustomEvent(LogLevel.Error, "ReplicationTrackingSaveFailed",
+                    $"Tracking update failed for {typeof(TEntity).Name} {item.Id.Value}: {ex.GetType().Name}. Run scoped tracking repair.");
+            }
         }
 
         private void LogQuery(string operation, string entityType, string collectionName, string query)
@@ -155,6 +177,7 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
                     throw new ContentModifiedException { EntityType = typeof(TEntity).Name, Id = item.Id };
 
                 await collection.InsertOneAsync(item).ConfigureAwait(false);
+                await TrackSavedAsync(item).ConfigureAwait(false);
                 return new OperationResponse<TEntity>(item);
             }
             catch (MongoWriteException ex) when (ex.WriteError?.Category == ServerErrorCategory.DuplicateKey)
@@ -202,6 +225,7 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
                     item.ETag = priorETag;
                     throw new ContentModifiedException { EntityType = typeof(TEntity).Name, Id = item.Id };
                 }
+                await TrackSavedAsync(item).ConfigureAwait(false);
                 return new OperationResponse<TEntity>(item);
             }
             catch

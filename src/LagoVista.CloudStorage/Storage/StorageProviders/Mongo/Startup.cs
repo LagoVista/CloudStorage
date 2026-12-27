@@ -9,6 +9,7 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
         {
             services.AddSingleton<IMongoStorageClientFactory, MongoStorageClientFactory>();
             services.AddSingleton<IApplicationDataStore, MongoApplicationDataStore>();
+            services.AddSingleton<TrackedReplicationEntities>();
             services.AddSingleton<IScratchStore, MongoScratchStore>();
             services.AddScoped<IMongoDocumentStorageClient, MongoDocumentStorageClient>();
             services.AddScoped<IMongoAdminRepo, MongoAdminRepo>();
