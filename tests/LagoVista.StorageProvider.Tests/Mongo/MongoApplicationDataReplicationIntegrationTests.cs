@@ -75,7 +75,7 @@ namespace LagoVista.StorageProvider.Tests.Mongo
             };
             var first = await _replication.ReplicateAsync(manifest);
             CollectionAssert.AreEqual(new[] { ModelId }, first.Created);
-            CollectionAssert.AreEqual(new[] { extraId }, first.DestinationOnly);
+            Assert.AreEqual(0, first.DestinationOnly.Count);
             Assert.AreEqual(1, first.Failed.Count);
             Assert.IsTrue(first.Failed.ContainsKey(retryId));
             Assert.AreEqual(OtherOrg, (await Read(destination, retryId))["Organization"]["Id"].AsString);
@@ -84,16 +84,16 @@ namespace LagoVista.StorageProvider.Tests.Mongo
             Assert.AreEqual(DestinationOrg, copied["Organization"]["Id"].AsString);
             Assert.AreEqual(model["Definition"], copied["Definition"]);
             Assert.AreEqual(model["CreationDate"], copied["CreationDate"]);
-            Assert.IsFalse(copied.Contains("LocalSettings"));
-            Assert.IsFalse(copied.Contains("_storageExpiresUtc"));
-            Assert.AreNotEqual(model["_storageVersion"], copied["_storageVersion"]);
+            Assert.AreEqual(model["LocalSettings"],copied["LocalSettings"]);
+            Assert.AreEqual(model["_storageExpiresUtc"],copied["_storageExpiresUtc"]);
+            Assert.AreEqual(model["_storageVersion"], copied["_storageVersion"]);
             var firstVersion = copied["_storageVersion"];
 
             // Resolve the deliberately injected test-only ID collision and rerun.
             await destination.DeleteOneAsync(new BsonDocument("_id", retryId));
             var retry = await _replication.ReplicateAsync(manifest);
             CollectionAssert.AreEqual(new[] { retryId }, retry.Created);
-            CollectionAssert.AreEqual(new[] { ModelId }, retry.Unchanged);
+            CollectionAssert.AreEqual(new[] { ModelId }, retry.Updated);
             Assert.AreEqual(0, retry.Failed.Count);
             Assert.AreEqual(firstVersion, (await Read(destination, ModelId))["_storageVersion"]);
 
@@ -101,18 +101,20 @@ namespace LagoVista.StorageProvider.Tests.Mongo
                 Builders<BsonDocument>.Update.Set("LocalSettings", "destination owned"));
             await source.UpdateOneAsync(new BsonDocument("_id", ModelId),
                 Builders<BsonDocument>.Update.Set("Definition.Revision", 2).Set("LastUpdatedDate", "2026-12-26T20:00:00.000Z"));
+            await source.UpdateOneAsync(new BsonDocument("_id", ModelId), Builders<BsonDocument>.Update.Set("LastUpdatedDate", DateDrivenReplication.CaptureSourceTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")));
+            await Task.Delay(5);
             var update = await _replication.ReplicateAsync(manifest);
             CollectionAssert.AreEqual(new[] { ModelId }, update.Updated);
             var updated = await Read(destination, ModelId);
             Assert.AreEqual(2, updated["Definition"]["Revision"].AsInt32);
-            Assert.AreEqual("destination owned", updated["LocalSettings"].AsString);
-            Assert.AreNotEqual(firstVersion, updated["_storageVersion"]);
-            Assert.AreEqual("2026-12-26T20:00:00.000Z", updated["LastUpdatedDate"].AsString);
+            Assert.AreEqual("must not export", updated["LocalSettings"].AsString);
+            Assert.AreEqual(firstVersion, updated["_storageVersion"]);
+            Assert.AreEqual((await Read(source, ModelId))["LastUpdatedDate"],updated["LastUpdatedDate"]);
 
             var repeat = await _replication.ReplicateAsync(manifest);
-            Assert.AreEqual(2, repeat.Unchanged.Count);
+            Assert.AreEqual(0, repeat.Unchanged.Count);
             Assert.AreEqual(0, repeat.Created.Count + repeat.Updated.Count + repeat.Failed.Count);
-            CollectionAssert.AreEqual(new[] { extraId }, repeat.DestinationOnly);
+            Assert.AreEqual(0,repeat.DestinationOnly.Count);
             Assert.IsNotNull(await Read(destination, extraId));
             Assert.AreEqual(SourceOrg, (await Read(source, ModelId))["Organization"]["Id"].AsString);
             Assert.AreEqual("must not export", (await Read(source, ModelId))["LocalSettings"].AsString);
@@ -141,7 +143,7 @@ namespace LagoVista.StorageProvider.Tests.Mongo
             Assert.AreEqual("Department", (await Read(destination, GlossaryId))["Term"].AsString);
             Assert.IsNull(await Read(destination, outsideId));
             var repeat = await _replication.ReplicateAsync(manifest);
-            CollectionAssert.AreEqual(new[] { GlossaryId }, repeat.Unchanged);
+            Assert.AreEqual(0,repeat.Created.Count+repeat.Updated.Count);
         }
 
         private static BsonDocument Organization(string id) => new BsonDocument
@@ -160,19 +162,4 @@ namespace LagoVista.StorageProvider.Tests.Mongo
             collection.Find(new BsonDocument("_id", id)).FirstOrDefaultAsync();
     }
 
-    [TestClass]
-    public sealed class ApplicationDataReplicationComparisonTests
-    {
-        [TestMethod]
-        public void BSONComparisonIgnoresDocumentFieldOrderButPreservesArrayOrderAndDecimalType()
-        {
-            var left = BsonDocument.Parse("{ a: [{ x: 1, y: 2 }, 3], b: 4 }");
-            var reordered = BsonDocument.Parse("{ b: 4, a: [{ y: 2, x: 1 }, 3] }");
-            var changed = BsonDocument.Parse("{ b: 4, a: [3, { y: 2, x: 1 }] }");
-            Assert.AreEqual(MongoApplicationDataReplication.Canonicalize(left), MongoApplicationDataReplication.Canonicalize(reordered));
-            Assert.AreNotEqual(MongoApplicationDataReplication.Canonicalize(left), MongoApplicationDataReplication.Canonicalize(changed));
-            var amount = new BsonDecimal128(Decimal128.Parse("0.13"));
-            Assert.AreEqual(amount, MongoApplicationDataReplication.Canonicalize(amount));
-        }
-    }
 }

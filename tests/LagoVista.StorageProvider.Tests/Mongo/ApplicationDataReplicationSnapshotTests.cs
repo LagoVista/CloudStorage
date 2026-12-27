@@ -19,146 +19,46 @@ namespace LagoVista.StorageProvider.Tests.Mongo
         private const string GlossaryId = "5EC09782CB67206CA80CE2225FBCF7C4";
 
         [TestMethod]
-        public async Task SnapshotCreatesUpdatesRetriesAndReportsDestinationOnlyWithoutDeleting()
+        public void DateWindowUsesNativeDatesAndCanonicalStringsAndMissingMeansEpoch()
         {
-            var embedding = Record(ModelId, SourceOrg);
-            embedding["Definition"] = new BsonDocument { { "Key", "openai-text-embedding-3-large" },
-                { "Revision", 1 }, { "Cost", new BsonDecimal128(Decimal128.Parse("0.13")) } };
-            embedding["LocalSettings"] = "excluded";
-            embedding["_storageExpiresUtc"] = new BsonDateTime(DateTime.UtcNow);
-            var retry = Record("retry", SourceOrg);
-            var source = new[] { embedding, retry };
-            var destination = new Dictionary<string, BsonDocument>
-            {
-                ["destination-only"] = Record("destination-only", DestinationOrg)
-            };
-            var exclusions = new HashSet<string> { "LocalSettings" };
-            var failRetry = true;
-            Task Insert(BsonDocument document, CancellationToken token)
-            {
-                var id = document["_id"].AsString;
-                if (id == "retry" && failRetry)
-                    throw new MongoException("simulated insert failure");
-                destination.Add(id, (BsonDocument)document.DeepClone());
-                return Task.CompletedTask;
-            }
-
-            Task<bool> Replace(BsonDocument filter, BsonDocument document, CancellationToken token)
-            {
-                var id = filter["_id"].AsString;
-                Assert.AreEqual(DestinationOrg, filter["Organization.Id"].AsString);
-                Assert.AreEqual(destination[id]["_storageVersion"], filter["_storageVersion"]);
-                destination[id] = (BsonDocument)document.DeepClone();
-                return Task.FromResult(true);
-            }
-
-            Task<ApplicationDataReplicationResult> Run() => MongoApplicationDataReplication.ApplySnapshotAsync(
-                new ApplicationDataReplicationResult { CollectionName = "RegistryModelRecord" },
-                source, destination.Values.ToArray(), Organization(DestinationOrg), exclusions, Insert, Replace);
-
-            var first = await Run();
-            CollectionAssert.AreEqual(new[] { ModelId }, first.Created);
-            CollectionAssert.AreEqual(new[] { "destination-only" }, first.DestinationOnly);
-            Assert.IsTrue(first.Failed.ContainsKey("retry"));
-            var copied = destination[ModelId];
-            Assert.AreEqual(embedding["Definition"], copied["Definition"]);
-            Assert.AreEqual(DestinationOrg, copied["Organization"]["Id"].AsString);
-            Assert.IsFalse(copied.Contains("LocalSettings"));
-            Assert.IsFalse(copied.Contains("_storageExpiresUtc"));
-            Assert.AreNotEqual(embedding["_storageVersion"], copied["_storageVersion"]);
-            var version = copied["_storageVersion"];
-
-            failRetry = false;
-            var retried = await Run();
-            CollectionAssert.AreEqual(new[] { "retry" }, retried.Created);
-            CollectionAssert.AreEqual(new[] { ModelId }, retried.Unchanged);
-            Assert.AreEqual(version, destination[ModelId]["_storageVersion"]);
-            Assert.AreEqual(0, retried.Failed.Count);
-
-            destination[ModelId]["LocalSettings"] = "destination-owned";
-            embedding["Definition"]["Revision"] = 2;
-            var updated = await Run();
-            CollectionAssert.AreEqual(new[] { ModelId }, updated.Updated);
-            Assert.AreEqual(2, destination[ModelId]["Definition"]["Revision"].AsInt32);
-            Assert.AreEqual("destination-owned", destination[ModelId]["LocalSettings"].AsString);
-            Assert.AreNotEqual(version, destination[ModelId]["_storageVersion"]);
-            var unchanged = await Run();
-            Assert.AreEqual(2, unchanged.Unchanged.Count);
-            Assert.AreEqual(0, unchanged.Created.Count + unchanged.Updated.Count + unchanged.Failed.Count);
-            Assert.IsTrue(destination.ContainsKey("destination-only"));
-            Assert.AreEqual(SourceOrg, embedding["Organization"]["Id"].AsString);
-            Assert.AreEqual("excluded", embedding["LocalSettings"].AsString);
+            var epoch = DateDrivenReplication.Epoch;
+            var until = epoch.AddDays(1);
+            Assert.AreEqual(epoch, DateDrivenReplication.Timestamp(new BsonDocument()));
+            Assert.AreEqual(epoch, DateDrivenReplication.Timestamp(new BsonDocument("LastUpdatedDate", BsonNull.Value)));
+            Assert.AreEqual(until, DateDrivenReplication.Timestamp(new BsonDocument("LastUpdatedDate", new BsonDateTime(until.UtcDateTime))));
+            Assert.AreEqual(until, DateDrivenReplication.Timestamp(new BsonDocument("LastUpdatedDate", "1970-01-02T00:00:00.000Z")));
+            Assert.AreEqual(4, DateDrivenReplication.Window(epoch,until)["$or"].AsBsonArray.Count);
+            Assert.AreEqual(2, DateDrivenReplication.Window(epoch.AddSeconds(1),until)["$or"].AsBsonArray.Count);
+            Assert.ThrowsException<FormatException>(() => DateDrivenReplication.Timestamp(new BsonDocument("LastUpdatedDate","invalid")));
         }
 
         [TestMethod]
-        public async Task SameSnapshotLogicHandlesGlossaryAndReportsConcurrentDestinationChange()
+        public void CopyRetainsAllFieldsExceptDestinationOwnershipAndAuditUsers()
         {
-            var glossary = Record(GlossaryId, SourceOrg);
-            glossary["Term"] = "Department";
-            var previous = Record(GlossaryId, DestinationOrg);
-            previous["Term"] = "Old term";
-            var scope = MongoApplicationDataReplication.Scope(SourceOrg, new[] { GlossaryId });
-            Assert.AreEqual(SourceOrg, scope["Organization.Id"].AsString);
-            Assert.AreEqual(GlossaryId, scope["_id"]["$in"][0].AsString);
-            var result = await MongoApplicationDataReplication.ApplySnapshotAsync(
-                new ApplicationDataReplicationResult { CollectionName = "InstitutionalGlossaryTerm" },
-                new[] { glossary }, new[] { previous }, Organization(DestinationOrg), new HashSet<string>(),
-                (document, token) => throw new InvalidOperationException("No insert expected."),
-                (filter, document, token) =>
-                {
-                    Assert.AreEqual(GlossaryId, document["_id"].AsString);
-                    Assert.AreEqual("Department", document["Term"].AsString);
-                    Assert.AreEqual(previous["_storageVersion"], filter["_storageVersion"]);
-                    return Task.FromResult(false);
-                });
-            Assert.AreEqual("destination_changed_during_replication", result.Failed[GlossaryId]);
-            Assert.AreEqual("Old term", previous["Term"].AsString);
-            Assert.AreEqual(0, result.Created.Count + result.Updated.Count + result.Unchanged.Count);
+            var row = new BsonDocument("_id",ModelId).Add("Organization",new BsonDocument("Id",SourceOrg))
+                .Add("CreatedBy",new BsonDocument("Id","old-user")).Add("LastUpdatedBy",new BsonDocument("Id","old-user"))
+                .Add("CreationDate","2026-01-01T00:00:00Z").Add("LastUpdatedDate","2026-12-01T00:00:00Z")
+                .Add("ETag","source-tag").Add("_storageVersion","source-version").Add("_storageExpiresUtc",new BsonDateTime(DateTime.UtcNow))
+                .Add("IsPublic",true).Add("LocalSettings","source-owned").Add("Payload",new BsonDocument("x",1));
+            var expected = (BsonDocument)row.DeepClone();
+            var owner = new BsonDocument("Id",DestinationOrg);
+            var actor = new BsonDocument("Id","new-user");
+            expected["Organization"]=owner; expected["CreatedBy"]=actor; expected["LastUpdatedBy"]=actor;
+            Assert.AreEqual(expected,DateDrivenReplication.Copy(row,owner,actor));
+            Assert.AreEqual(SourceOrg,row["Organization"]["Id"].AsString);
         }
 
         [TestMethod]
-        public async Task PreviewUsesManifestScopeAndNeverMutatesSnapshots()
+        public async Task SelectedRecordsUpdateByIdentityRegardlessOfPayloadAndScope()
         {
-            var changed = Record(ModelId, SourceOrg);
-            changed["Definition"] = new BsonDocument("Revision", 2);
-            var old = Record(ModelId, DestinationOrg);
-            old["Definition"] = new BsonDocument("Revision", 1);
-            var created = Record("new", SourceOrg);
-            var unchanged = Record("same", SourceOrg);
-            var same = Record("same", DestinationOrg);
-            var foreignSource = Record("foreign-source", "unrelated");
-            var foreignDestination = Record("foreign-destination", "unrelated");
-            var extra = Record("extra", DestinationOrg);
-            var source = new[] { changed, created, unchanged, foreignSource };
-            var destination = new[] { old, same, extra, foreignDestination };
-            var sourceBefore = source.Select(record => record.DeepClone()).ToArray();
-            var destinationBefore = destination.Select(record => record.DeepClone()).ToArray();
-            var manifest = new ApplicationDataReplicationManifest
-            {
-                CollectionName = "RegistryModelRecord", Enabled = true,
-                RecordIds = new[] { ModelId, "new", "same", "extra", "foreign-source", "foreign-destination" }
-            };
-            var preview = await MongoApplicationDataReplication.PreviewSnapshotAsync(manifest, source, SourceOrg,
-                destination, Organization(DestinationOrg));
-            Assert.IsTrue(preview.IsPreview);
-            CollectionAssert.AreEqual(new[] { ModelId }, preview.Updated);
-            CollectionAssert.AreEqual(new[] { "new" }, preview.Created);
-            CollectionAssert.AreEqual(new[] { "same" }, preview.Unchanged);
-            CollectionAssert.AreEqual(new[] { "extra" }, preview.DestinationOnly);
-            Assert.AreEqual(0, preview.Failed.Count);
-            CollectionAssert.AreEqual(sourceBefore, source);
-            CollectionAssert.AreEqual(destinationBefore, destination);
-            manifest.Enabled = false;
-            var disabled = await MongoApplicationDataReplication.PreviewSnapshotAsync(manifest, source, SourceOrg,
-                destination, Organization(DestinationOrg));
-            Assert.AreEqual(0, disabled.Created.Count + disabled.Updated.Count + disabled.Unchanged.Count + disabled.DestinationOnly.Count);
+            BsonDocument Row(string id,string owner) => new BsonDocument("_id",id).Add("Organization",new BsonDocument("Id",owner));
+            var manifest=new ApplicationDataReplicationManifest { CollectionName="RegistryModelRecord",Enabled=true,RecordIds=new[]{"same","new"} };
+            var source=new[]{Row("same",SourceOrg),Row("new",SourceOrg),Row("outside",SourceOrg)};
+            var dest=new[]{Row("same",DestinationOrg),Row("destination-only",DestinationOrg)};
+            var plan=await MongoApplicationDataReplication.PreviewSnapshotAsync(manifest,source,SourceOrg,dest,new BsonDocument("Id",DestinationOrg));
+            CollectionAssert.AreEqual(new[]{"same"},plan.Updated);
+            CollectionAssert.AreEqual(new[]{"new"},plan.Created);
+            Assert.AreEqual(0,plan.Unchanged.Count+plan.DestinationOnly.Count);
         }
-
-        private static BsonDocument Organization(string id) => new BsonDocument("Id", id);
-        private static BsonDocument Record(string id, string org) => new BsonDocument
-        {
-            { "_id", id }, { "Organization", Organization(org) },
-            { "_storageVersion", "original-version" }
-        };
     }
 }
