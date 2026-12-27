@@ -1,5 +1,9 @@
 using LagoVista.CloudStorage.Interfaces;
 using LagoVista.CloudStorage.Storage.ConnectionSettings;
+using LagoVista.Core.Attributes;
+using LagoVista.Core.Interfaces;
+using System.Collections.Concurrent;
+using System.Reflection;
 using Microsoft.Extensions.Configuration;
 using MongoDB.Bson;
 using MongoDB.Driver;
@@ -25,7 +29,8 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
         private readonly IMongoStorageClientFactory _factory;
         private readonly IApplicationDataStorageSettings _application;
         private readonly IMongoDocumentStorageConnectionSettings _documents;
-        private readonly Lazy<Task> _indexes;
+        private readonly SemaphoreSlim _indexGate = new SemaphoreSlim(1, 1);
+        private volatile bool _indexesReady;
 
         public TrackedReplicationEntities(IMongoStorageClientFactory factory,
             IConfiguration configuration = null, IApplicationDataStorageSettings application = null,
@@ -35,7 +40,6 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
             _configuration = configuration;
             _application = application;
             _documents = documents;
-            _indexes = new Lazy<Task>(CreateIndexesAsync);
         }
 
         public bool IsSource(string organizationId) =>
@@ -50,6 +54,19 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
         public IMongoCollection<BsonDocument> MediaDocuments() =>
             _factory.GetDatabase(_documents.BuildConnectionString(), _documents.DatabaseName)
                 .GetCollection<BsonDocument>(MediaCollection);
+
+        private async Task EnsureIndexesAsync()
+        {
+            if (_indexesReady) return;
+            await _indexGate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                if (_indexesReady) return;
+                await CreateIndexesAsync().ConfigureAwait(false);
+                _indexesReady = true;
+            }
+            finally { _indexGate.Release(); }
+        }
 
         private async Task CreateIndexesAsync()
         {
@@ -90,7 +107,7 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
         public async Task<bool> RegisterAsync(string org, string recordType, string collection, string id, CancellationToken ct = default)
         {
             if (!IsSource(org) || String.IsNullOrWhiteSpace(id)) return false;
-            await _indexes.Value.ConfigureAwait(false);
+            await EnsureIndexesAsync().ConfigureAwait(false);
             var key = Identity(org, recordType, collection, id);
             try
             {
@@ -109,7 +126,7 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
         public async Task<bool> TouchAsync(string org, string recordType, string collection, string id, CancellationToken ct = default)
         {
             if (!IsSource(org) || String.IsNullOrWhiteSpace(id)) return false;
-            await _indexes.Value.ConfigureAwait(false);
+            await EnsureIndexesAsync().ConfigureAwait(false);
             var result = await Rows().UpdateOneAsync(Identity(org, recordType, collection, id),
                 new BsonDocument("$max", new BsonDocument("LastUpdatedDate", new BsonDateTime(DateTime.UtcNow))),
                 cancellationToken: ct).ConfigureAwait(false);
@@ -150,7 +167,9 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
             new BsonDocument("OwnerOrganization.Id", org).Add("EntityType", type).Add("_id", id);
 
         private Task<BsonDocument> ReadMediaAsync(string org, string type, string id, CancellationToken ct) =>
-            MediaDocuments().Find(MediaScope(org, type, id)).FirstOrDefaultAsync(ct);
+            MediaDocuments().Find(MediaScope(org, type, id)).Project<BsonDocument>(
+                new BsonDocument("_id", 1).Add("MediaLibrary", 1).Add("MimeType", 1).Add("ResourceType", 1)
+                    .Add("ContentSize", 1)).FirstOrDefaultAsync(ct);
 
         private async Task RegisterLibraryAsync(string org, BsonDocument resource, MediaTrackingResult result, CancellationToken ct)
         {
@@ -167,32 +186,35 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
 
         // Only actual references resolving to a source-owned MediaResource are enrolled.
         // This is the AppTrex attachment-selection policy, not a global replication eligibility rule.
-        public async Task<MediaTrackingResult> RegisterAttachmentsAsync(string org, BsonDocument record, CancellationToken ct = default)
+        public async Task<MediaTrackingResult> RegisterAttachmentsAsync(string org, BsonDocument record, CancellationToken ct = default, Type recordClrType = null)
         {
             var result = new MediaTrackingResult();
             if (!IsSource(org)) return result;
-            foreach (var id in MediaAttachmentReferences.Ids(record))
+            foreach (var id in MediaAttachmentReferences.Ids(record, recordClrType))
             {
                 var resource = await ReadMediaAsync(org, MediaResource, id, ct).ConfigureAwait(false);
                 if (resource == null) { result.MissingMedia.Add(id); continue; }
                 var mime = StringValue(resource, "MimeType") ?? "";
                 var resourceKind = HeaderId(resource, "ResourceType") ?? "";
-                if (mime.StartsWith("video/", StringComparison.OrdinalIgnoreCase) ||
+                if (!String.Equals(_configuration?["DefinitionRelease:TrackVideoMedia"], "true", StringComparison.OrdinalIgnoreCase) &&
+                    (mime.StartsWith("video/", StringComparison.OrdinalIgnoreCase) ||
                     String.Equals(resourceKind, "video", StringComparison.OrdinalIgnoreCase) ||
-                    String.Equals(resourceKind, "rawvideo", StringComparison.OrdinalIgnoreCase))
+                    String.Equals(resourceKind, "rawvideo", StringComparison.OrdinalIgnoreCase)))
                 {
                     result.ExcludedVideos.Add(id);
                     continue;
                 }
                 await RegisterAsync(org, EntityBase, MediaResource, id, ct).ConfigureAwait(false);
                 result.Media.Add(id);
+                var size = resource.GetValue("ContentSize", BsonNull.Value);
+                if (size.IsNumeric) result.ContentSizes[id] = size.ToInt64();
                 await RegisterLibraryAsync(org, resource, result, ct).ConfigureAwait(false);
             }
             return result;
         }
 
         public async Task<MediaTrackingResult> RecordSavedAsync(string org, string recordType, string collection, string id,
-            BsonDocument record, CancellationToken ct = default)
+            BsonDocument record, CancellationToken ct = default, Type recordClrType = null)
         {
             var result = new MediaTrackingResult();
             if (!IsSource(org)) return result;
@@ -203,7 +225,7 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
                 return result;
             }
             if (recordType == EntityBase && collection == MediaLibrary) return result;
-            return await RegisterAttachmentsAsync(org, record, ct).ConfigureAwait(false);
+            return await RegisterAttachmentsAsync(org, record, ct, recordClrType).ConfigureAwait(false);
         }
     }
 
@@ -214,11 +236,16 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
         public HashSet<string> MissingMedia { get; } = new HashSet<string>(StringComparer.Ordinal);
         public HashSet<string> MissingLibraries { get; } = new HashSet<string>(StringComparer.Ordinal);
         public HashSet<string> ExcludedVideos { get; } = new HashSet<string>(StringComparer.Ordinal);
+        public Dictionary<string, long> ContentSizes { get; } = new Dictionary<string, long>(StringComparer.Ordinal);
+        public int MediaCount => Media.Count;
+        public int LibraryCount => Libraries.Count;
+        public long EstimatedBytes => ContentSizes.Values.Sum();
         public void Merge(MediaTrackingResult other)
         {
             Media.UnionWith(other.Media); Libraries.UnionWith(other.Libraries);
             MissingMedia.UnionWith(other.MissingMedia); MissingLibraries.UnionWith(other.MissingLibraries);
             ExcludedVideos.UnionWith(other.ExcludedVideos);
+            foreach (var item in other.ContentSizes) ContentSizes[item.Key] = item.Value;
         }
     }
 
@@ -233,19 +260,68 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
             "Image", "Images", "MediaResource", "MediaResources", "MediaResourceId", "MediaResourceIds"
         };
 
-        public static string[] Ids(BsonDocument document)
+        private sealed class AttachmentProperty
         {
+            public Type Type { get; set; }
+            public bool IsMedia { get; set; }
+        }
+
+        private static readonly ConcurrentDictionary<Type, Dictionary<string, AttachmentProperty>> Properties =
+            new ConcurrentDictionary<Type, Dictionary<string, AttachmentProperty>>();
+        private static readonly Lazy<Dictionary<string, Type>> EntityTypes = new Lazy<Dictionary<string, Type>>(() =>
+            AppDomain.CurrentDomain.GetAssemblies().SelectMany(LoadedTypes)
+                .Where(t => typeof(IEntityBase).IsAssignableFrom(t) && !t.IsAbstract)
+                .GroupBy(t => t.Name, StringComparer.Ordinal).Where(g => g.Count() == 1)
+                .ToDictionary(g => g.Key, g => g.Single(), StringComparer.Ordinal));
+
+        private static IEnumerable<Type> LoadedTypes(Assembly assembly)
+        {
+            try { return assembly.GetTypes(); }
+            catch (ReflectionTypeLoadException ex) { return ex.Types.Where(t => t != null); }
+        }
+
+        private static Type ItemType(Type type)
+        {
+            if (type == null || type == typeof(string)) return type;
+            if (type.IsArray) return type.GetElementType();
+            var sequence = type.GetInterfaces().Concat(new[] { type }).FirstOrDefault(t =>
+                t.IsGenericType && t.GetGenericTypeDefinition() == typeof(IEnumerable<>));
+            return sequence?.GetGenericArguments()[0] ?? type;
+        }
+
+        private static Dictionary<string, AttachmentProperty> PropertyMap(Type model) =>
+            Properties.GetOrAdd(model, t => t.GetProperties(BindingFlags.Instance | BindingFlags.Public)
+                .Where(p => p.GetIndexParameters().Length == 0).GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g =>
+                {
+                    var p = g.First();
+                    var element = ItemType(p.PropertyType);
+                    return new AttachmentProperty
+                    {
+                        Type = element,
+                        IsMedia = element?.Name == "ImageEntityHeader" ||
+                            p.GetCustomAttributes<FormFieldAttribute>(true).Any(a => a.FieldType == FieldTypes.FileUpload)
+                    };
+                }, StringComparer.OrdinalIgnoreCase));
+
+        public static string[] Ids(BsonDocument document, Type modelType = null)
+        {
+            if (modelType == null)
+            {
+                var entity = TrackedReplicationEntities.StringValue(document, "EntityType");
+                if (!String.IsNullOrWhiteSpace(entity)) EntityTypes.Value.TryGetValue(entity, out modelType);
+            }
             var found = new HashSet<string>(StringComparer.Ordinal);
-            Visit(document, false, found);
+            Visit(document, false, found, modelType);
             return found.OrderBy(x => x, StringComparer.Ordinal).ToArray();
         }
 
-        private static void Visit(BsonValue value, bool attachment, HashSet<string> found)
+        private static void Visit(BsonValue value, bool attachment, HashSet<string> found, Type modelType)
         {
             if (value == null || value.IsBsonNull) return;
             if (value.IsBsonArray)
             {
-                foreach (var item in value.AsBsonArray) Visit(item, attachment, found);
+                foreach (var item in value.AsBsonArray) Visit(item, attachment, found, modelType);
                 return;
             }
             if (value.IsBsonDocument)
@@ -259,8 +335,13 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
                     found.Add(id);
                     return;
                 }
+                var properties = modelType == null ? null : PropertyMap(modelType);
                 foreach (var field in doc)
-                    Visit(field.Value, AttachmentFields.Contains(field.Name), found);
+                {
+                    AttachmentProperty property = null;
+                    properties?.TryGetValue(field.Name, out property);
+                    Visit(field.Value, AttachmentFields.Contains(field.Name) || property?.IsMedia == true, found, property?.Type);
+                }
             }
             else if (attachment && value.IsString && Guid.TryParse(value.AsString, out _))
                 found.Add(value.AsString);

@@ -5,6 +5,8 @@ using LagoVista.CloudStorage.StorageProviders;
 using LagoVista.Core;
 using LagoVista.Core.Exceptions;
 using LagoVista.Core.Models;
+using Microsoft.Extensions.Configuration;
+using System.Collections.Generic;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using MongoDB.Bson;
@@ -58,6 +60,78 @@ namespace LagoVista.StorageProvider.Tests.Mongo
                 await _mongoClient.DropDatabaseAsync(_databaseName);
 
             _serviceProvider?.Dispose();
+        }
+
+        [TestMethod]
+        public async Task TrackedReplicationEntitiesRegisterAndTouchOnlySelectedMediaAndLibraries()
+        {
+            const string org = "ORG1";
+            const string lib = "10000000000000000000000000000001";
+            const string nextLib = "10000000000000000000000000000002";
+            const string unrelatedLib = "10000000000000000000000000000003";
+            const string one = "20000000000000000000000000000001";
+            const string two = "20000000000000000000000000000002";
+            const string unrelated = "20000000000000000000000000000003";
+            const string missing = "20000000000000000000000000000004";
+            const string video = "20000000000000000000000000000005";
+            const string rootId = "30000000000000000000000000000001";
+            var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string>
+            {
+                ["DefinitionRelease:Mode"] = "Exporter",
+                ["DefinitionRelease:DevOrganizationId"] = org
+            }).Build();
+            var app = new TestApplicationDataStorageSettings(_databaseName);
+            var docs = new MongoDocumentStorageConnectionSettings
+            {
+                DatabaseName = _databaseName, Hosts = app.Hosts, Port = app.Port, UserName = app.UserName,
+                Password = app.Password, AuthenticationDatabase = app.AuthenticationDatabase
+            };
+            var tracker = new TrackedReplicationEntities(new MongoStorageClientFactory(), config, app, docs);
+            var storage = tracker.MediaDocuments();
+            BsonDocument Header(string id) => new BsonDocument("Id", id);
+            BsonDocument Library(string id) => new BsonDocument("_id", id).Add("EntityType", "MediaLibrary")
+                .Add("OwnerOrganization", Header(org)).Add("LastUpdatedDate", "2020-01-01T00:00:00Z");
+            BsonDocument Media(string id, string library, string mime = "image/png") =>
+                new BsonDocument("_id", id).Add("EntityType", "MediaResource").Add("OwnerOrganization", Header(org))
+                    .Add("MediaLibrary", Header(library)).Add("MimeType", mime).Add("ContentSize", 100)
+                    .Add("LastUpdatedDate", "2020-01-01T00:00:00Z");
+            await storage.InsertManyAsync(new[] { Library(lib), Library(nextLib), Library(unrelatedLib),
+                Media(one, lib), Media(two, lib), Media(unrelated, unrelatedLib), Media(video, unrelatedLib, "video/mp4") });
+            var root = new BsonDocument("EditorialImages", new BsonArray { Header(one), Header(two), Header(one), Header(missing), Header(video) });
+            var first = await tracker.RecordSavedAsync(org, "EntityBase", "VirtualTeamDepartment", rootId, root);
+            CollectionAssert.AreEquivalent(new[] { one, two }, first.Media.ToArray());
+            CollectionAssert.AreEqual(new[] { lib }, first.Libraries.ToArray());
+            CollectionAssert.AreEqual(new[] { missing }, first.MissingMedia.ToArray());
+            CollectionAssert.AreEqual(new[] { video }, first.ExcludedVideos.ToArray());
+            Assert.AreEqual(200L, first.EstimatedBytes);
+            var initial = await tracker.ReadAsync(org, "EntityBase", "MediaResource");
+            Assert.AreEqual(2, initial.Count);
+            var initialDate = initial.Single(x => x["RecordId"] == one)["LastUpdatedDate"];
+            Assert.IsTrue(initialDate.ToUniversalTime() > new DateTime(2020, 1, 1));
+            await Task.Delay(20);
+            await tracker.RecordSavedAsync(org, "SQLServer", "ProductCategory", rootId, root);
+            var repeated = await tracker.ReadAsync(org, "EntityBase", "MediaResource");
+            Assert.AreEqual(initialDate, repeated.Single(x => x["RecordId"] == one)["LastUpdatedDate"]);
+            Assert.AreEqual(0, (await tracker.ReadAsync(org, "SQLServer", "ProductCategory")).Count);
+            Assert.AreEqual(0, (await tracker.ReadAsync("OTHER", "EntityBase", "MediaResource")).Count);
+            Assert.IsFalse(await tracker.TouchAsync(org, "EntityBase", "MediaResource", unrelated));
+            var libraryDate = (await tracker.ReadAsync(org, "EntityBase", "MediaLibrary")).Single()["LastUpdatedDate"];
+            await Task.Delay(20);
+            await tracker.RecordSavedAsync(org, "EntityBase", "MediaLibrary", lib, Library(lib));
+            Assert.IsTrue((await tracker.ReadAsync(org, "EntityBase", "MediaLibrary")).Single()["LastUpdatedDate"].ToUniversalTime() >
+                libraryDate.ToUniversalTime());
+            Assert.AreEqual(initialDate, (await tracker.ReadAsync(org, "EntityBase", "MediaResource")).Single(x => x["RecordId"] == one)["LastUpdatedDate"]);
+            await Task.Delay(20);
+            await tracker.RecordSavedAsync(org, "EntityBase", "MediaResource", one, Media(one, nextLib));
+            var libraries = await tracker.ReadAsync(org, "EntityBase", "MediaLibrary");
+            CollectionAssert.AreEquivalent(new[] { lib, nextLib }, libraries.Select(x => x["RecordId"].AsString).ToArray());
+            var delta = await tracker.ReadAsync(org, "EntityBase", "MediaResource",
+                new DateTimeOffset(initial.Max(x => x["LastUpdatedDate"].ToUniversalTime()).AddMilliseconds(1)), DateTimeOffset.UtcNow.AddSeconds(1));
+            CollectionAssert.AreEqual(new[] { one }, delta.Select(x => x["RecordId"].AsString).ToArray());
+            await storage.InsertOneAsync(Media(missing, lib));
+            var repaired = await tracker.RegisterAttachmentsAsync(org, root);
+            Assert.AreEqual(0, repaired.MissingMedia.Count);
+            Assert.AreEqual(3, (await tracker.ReadAsync(org, "EntityBase", "MediaResource")).Count);
         }
 
         [TestMethod]

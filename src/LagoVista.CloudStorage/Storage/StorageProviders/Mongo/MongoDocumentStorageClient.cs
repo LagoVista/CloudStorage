@@ -68,7 +68,7 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
             try
             {
                 var result = await _replicationTracking.RecordSavedAsync(org, TrackedReplicationEntities.EntityBase,
-                    typeof(TEntity).Name, item.Id.Value, item.ToBsonDocument(typeof(TEntity))).ConfigureAwait(false);
+                    typeof(TEntity).Name, item.Id.Value, item.ToBsonDocument(typeof(TEntity)), recordClrType: typeof(TEntity)).ConfigureAwait(false);
                 if (result.MissingMedia.Count + result.MissingLibraries.Count > 0)
                     _logger?.AddCustomEvent(LogLevel.Warning, "ReplicationTrackingMissingReference",
                         $"Missing media or library references for {typeof(TEntity).Name} {item.Id.Value}.");
