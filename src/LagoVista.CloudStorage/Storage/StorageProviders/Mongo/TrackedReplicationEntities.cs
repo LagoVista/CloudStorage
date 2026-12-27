@@ -2,6 +2,7 @@ using LagoVista.CloudStorage.Interfaces;
 using LagoVista.CloudStorage.Storage.ConnectionSettings;
 using LagoVista.Core.Attributes;
 using LagoVista.Core.Interfaces;
+using LagoVista.Core.Models;
 using System.Collections.Concurrent;
 using System.Reflection;
 using Microsoft.Extensions.Configuration;
