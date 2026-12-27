@@ -78,6 +78,7 @@ namespace LagoVista.StorageProvider.Tests.Mongo
             Assert.AreEqual(0, first.DestinationOnly.Count);
             Assert.AreEqual(1, first.Failed.Count);
             Assert.IsTrue(first.Failed.ContainsKey(retryId));
+            Assert.IsNull(manifest.LastSyncDate); // failed batch must retain the watermark
             Assert.AreEqual(OtherOrg, (await Read(destination, retryId))["Organization"]["Id"].AsString);
             Assert.IsNull(await Read(destination, foreignId));
             var copied = await Read(destination, ModelId);
@@ -95,6 +96,7 @@ namespace LagoVista.StorageProvider.Tests.Mongo
             CollectionAssert.AreEqual(new[] { retryId }, retry.Created);
             CollectionAssert.AreEqual(new[] { ModelId }, retry.Updated);
             Assert.AreEqual(0, retry.Failed.Count);
+            Assert.IsNotNull(manifest.LastSyncDate); // successful batch records captured source date
             Assert.AreEqual(firstVersion, (await Read(destination, ModelId))["_storageVersion"]);
 
             await destination.UpdateOneAsync(new BsonDocument("_id", ModelId),
@@ -144,6 +146,26 @@ namespace LagoVista.StorageProvider.Tests.Mongo
             Assert.IsNull(await Read(destination, outsideId));
             var repeat = await _replication.ReplicateAsync(manifest);
             Assert.AreEqual(0,repeat.Created.Count+repeat.Updated.Count);
+        }
+
+        [TestMethod]
+        public async Task NativeDateWindowIncludesLowerBoundaryExcludesUpperAndTreatsMissingAsEpoch()
+        {
+            var docs = _source.GetCollection<BsonDocument>("date_window");
+            var lower = DateTimeOffset.Parse("2026-12-01T00:00:00.000Z");
+            var upper = lower.AddSeconds(1);
+            await docs.InsertManyAsync(new[] {
+                new BsonDocument("_id","missing"),
+                new BsonDocument("_id","older").Add("LastUpdatedDate",lower.AddMilliseconds(-1).ToString("yyyy-MM-ddTHH:mm:ss.fffZ")),
+                new BsonDocument("_id","at-lower").Add("LastUpdatedDate",lower.ToString("yyyy-MM-ddTHH:mm:ss.fffZ")),
+                new BsonDocument("_id","native").Add("LastUpdatedDate",new BsonDateTime(lower.UtcDateTime)),
+                new BsonDocument("_id","at-upper").Add("LastUpdatedDate",upper.ToString("yyyy-MM-ddTHH:mm:ss.fffZ"))
+            });
+            var changes = await docs.Find(DateDrivenReplication.Window(lower,upper)).ToListAsync();
+            CollectionAssert.AreEquivalent(new[]{"at-lower","native"},System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Select(changes,x=>x["_id"].AsString)));
+            var initial = await docs.Find(DateDrivenReplication.Window(DateDrivenReplication.Epoch,upper)).ToListAsync();
+            Assert.AreEqual(4,initial.Count);
+            Assert.IsTrue(initial.Exists(x=>x["_id"]=="missing"));
         }
 
         private static BsonDocument Organization(string id) => new BsonDocument

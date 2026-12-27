@@ -87,10 +87,10 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
             return result;
         }
 
-        public static BsonDocument Copy(BsonDocument source, BsonDocument owner, BsonDocument user)
+        public static BsonDocument Copy(BsonDocument source, BsonDocument owner, BsonDocument user, string ownershipField = null)
         {
             var copy = (BsonDocument)source.DeepClone();
-            var ownership = copy.Contains("OwnerOrganization") ? "OwnerOrganization" : "Organization";
+            var ownership = ownershipField ?? (copy.Contains("OwnerOrganization") ? "OwnerOrganization" : "Organization");
             if (copy.Contains(ownership)) copy[ownership] = owner.DeepClone();
             if (user != null)
                 foreach (var name in new[] { "CreatedBy", "LastUpdatedBy", "CreatedByUser", "LastUpdatedByUser" })
@@ -113,7 +113,7 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
                 try
                 {
                     var written = await collection.ReplaceOneAsync(And(scope, new BsonDocument("_id", id)),
-                        Copy(row, owner, user), new ReplaceOptions { IsUpsert = true }, ct);
+                        Copy(row, owner, user, "Organization"), new ReplaceOptions { IsUpsert = true }, ct);
                     (written.UpsertedId != null ? result.Created : result.Updated).Add(id);
                 }
                 catch (MongoException ex) { result.Failed[id] = ex is MongoWriteException write ? $"mongo_write_{write.WriteError?.Code}" : ex.GetType().Name; }
@@ -219,7 +219,7 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
             {
                 var present = existing.Contains(row["_id"]);
                 var id = row["_id"].AsString;
-                var copy = DateDrivenReplication.Copy(row, destinationOrganization, null);
+                var copy = DateDrivenReplication.Copy(row, destinationOrganization, null, "Organization");
                 try
                 {
                 if (!result.IsPreview)
