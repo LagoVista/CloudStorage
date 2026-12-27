@@ -222,7 +222,13 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.File
             return AddFileAsync(containerName, fileName, Encoding.UTF8.GetBytes(data), contentType, cacheControl);
         }
 
-        public async Task<InvokeResult<byte[]>> GetFileAsync(string containerName, string fileName)
+        public Task<InvokeResult<byte[]>> GetFileAsync(string containerName, string fileName)
+            => ReadFileCoreAsync(containerName, fileName, true);
+
+        public Task<InvokeResult<byte[]>> ReadExistingFileAsync(string containerName, string fileName)
+            => ReadFileCoreAsync(containerName, fileName, false);
+
+        private async Task<InvokeResult<byte[]>> ReadFileCoreAsync(string containerName, string fileName, bool provisionContainer)
         {
             ValidateFileArguments(containerName, fileName);
             fileName = NormalizeObjectName(fileName);
@@ -231,7 +237,7 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.File
             {
                 try
                 {
-                    await EnsureBucketExistsAsync(containerName);
+                    if (provisionContainer) await EnsureBucketExistsAsync(containerName);
                     if (DiagnosticsEnabled) _logger.AddCustomEvent(LogLevel.Verbose, RuntimeControlCatalog.S3FileStorageDiagnostics, $"{this.Tag()} - getting S3 object", containerName.ToKVP("containerName"), fileName.ToKVP("fileName"));
 
                     using (var output = new MemoryStream())

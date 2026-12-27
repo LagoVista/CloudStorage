@@ -26,6 +26,10 @@ namespace LagoVista.CloudStorage.Interfaces
 
         Task<InvokeResult<byte[]>> GetFileAsync(string containerName, string fileName);
 
+        // Read an existing object without provisioning its container. Unsupported providers fail explicitly.
+        Task<InvokeResult<byte[]>> ReadExistingFileAsync(string containerName, string fileName)
+            => Task.FromResult(InvokeResult<byte[]>.FromError("Read-only existing object access is not supported by this provider."));
+
         Task<InvokeResult<Uri>> CreateReadUrlAsync(string containerName, string fileName, TimeSpan validFor);
 
         Task<InvokeResult<Uri>> CreateReadUrlAsync(string containerName, string fileName, TimeSpan validFor, CloudStorageUrlScope scope);

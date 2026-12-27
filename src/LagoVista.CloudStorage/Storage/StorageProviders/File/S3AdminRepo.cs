@@ -1,6 +1,7 @@
 using LagoVista.CloudStorage.Interfaces.ConnectionSettings;
 using Minio;
 using Minio.DataModel.Args;
+using Minio.Exceptions;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -18,6 +19,9 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.File
         Task<IReadOnlyList<string>> GetBucketsAsync(CancellationToken ct = default);
         Task<S3AdminObjectList> ListObjectsAsync(string bucket, string prefix, CancellationToken ct = default);
         Task<S3AdminObjectInfo> GetObjectAsync(string bucket, string key, CancellationToken ct = default);
+        // Null means an explicitly absent bucket/object; other failures propagate.
+        Task<S3AdminObjectInfo> GetObjectOrNullAsync(string bucket, string key, CancellationToken ct = default)
+            => GetObjectAsync(bucket, key, ct);
     }
 
     public sealed class S3AdminRepo : IS3AdminRepo
@@ -90,6 +94,15 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.File
                 });
             }
             return result;
+        }
+
+        public async Task<S3AdminObjectInfo> GetObjectOrNullAsync(string bucket, string key, CancellationToken ct = default)
+        {
+            ValidateBucket(bucket);
+            ValidateKey(key);
+            try { return await GetObjectAsync(bucket, key, ct).ConfigureAwait(false); }
+            catch (ObjectNotFoundException) { return null; }
+            catch (BucketNotFoundException) { return null; }
         }
 
         public async Task<S3AdminObjectInfo> GetObjectAsync(string bucket, string key, CancellationToken ct = default)
