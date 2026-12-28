@@ -22,7 +22,7 @@ namespace LagoVista.StorageProvider.Tests.Cassandra
             registrations.AddSingleton<ICassandraSessionFactory>(factory);
             registrations.AddConditionalActivityRecordStore<ConditionalActivityTestRecord>(definition => definition
                 .PartitionBy(item => item.OrganizationId).PartitionBy(item => item.AppInstanceId)
-                .BucketBy(LagoVista.CloudStorage.Storage.StorageProviders.AzureTable.StoragePeriod.Month)
+                .BucketBy(StoragePeriod.Month)
                 .RetainFor(TimeSpan.FromSeconds(60)));
             using var services = registrations.BuildServiceProvider();
             var store = services.GetRequiredService<IConditionalActivityRecordStore<ConditionalActivityTestRecord>>();
