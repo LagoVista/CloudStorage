@@ -60,15 +60,7 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Cassandra
             cancellationToken.ThrowIfCancellationRequested();
 
             var session = await GetReadySessionAsync().ConfigureAwait(false);
-            var ttl = _map.ResolveRetentionSeconds(record.OrganizationId);
-            if (maximumLifetime.HasValue)
-            {
-                if (maximumLifetime.Value <= TimeSpan.Zero || maximumLifetime.Value.TotalSeconds > Int32.MaxValue)
-                    throw new ArgumentOutOfRangeException(nameof(maximumLifetime));
-                var cap = (int)Math.Ceiling(maximumLifetime.Value.TotalSeconds);
-                if (!ttl.HasValue && _map.RetentionSeconds > 0) ttl = _map.RetentionSeconds;
-                ttl = ttl.HasValue ? Math.Min(ttl.Value, cap) : cap;
-            }
+            var ttl = _map.ResolveConditionalRetentionSeconds(record.OrganizationId, maximumLifetime);
             PreparedStatement insert;
             if (ttl.HasValue)
             {

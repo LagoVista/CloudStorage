@@ -21,6 +21,22 @@ namespace LagoVista.StorageProvider.Tests.Cassandra
             Assert.AreEqual(ordinary + " IF NOT EXISTS USING TTL ?", map.InsertCql(true, true));
         }
 
+        [TestMethod]
+        public void LifetimeCapCanOnlyShortenExistingExpiringRetention()
+        {
+            var definition = new StorageDefinition<TestRecord>().KeyBy(item => item.Id)
+                .TimeBy(item => item.CreationDate).PartitionBy(item => item.OrganizationId)
+                .RetainFor(TimeSpan.FromSeconds(60));
+            var map = new CassandraRecordMap<TestRecord>(new ActivityRecordStoreOptions<TestRecord>(definition));
+            Assert.AreEqual(20, map.ResolveConditionalRetentionSeconds("org", TimeSpan.FromSeconds(20)).Value);
+            Assert.AreEqual(60, map.ResolveConditionalRetentionSeconds("org", TimeSpan.FromSeconds(120)).Value);
+            var policy = new StorageRetentionPolicy().AddDefault(StorageRecordClass.ActivityRecord, TimeSpan.FromSeconds(60))
+                .AddOverride(StorageRecordClass.ActivityRecord, "hold", isProtected: true);
+            definition.UseRetentionPolicy(StorageRecordClass.ActivityRecord, policy);
+            Assert.ThrowsExactly<InvalidOperationException>(() => map.ResolveConditionalRetentionSeconds("hold", TimeSpan.FromSeconds(20)));
+            Assert.IsNull(map.ResolveConditionalRetentionSeconds("hold", null));
+        }
+
         public sealed class TestRecord : IActivityRecord
         {
             public string Id { get; set; }

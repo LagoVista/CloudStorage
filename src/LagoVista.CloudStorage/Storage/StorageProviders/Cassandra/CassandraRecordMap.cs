@@ -109,6 +109,19 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Cassandra
             return (int)Math.Ceiling(ttl.Value.TotalSeconds);
         }
 
+        public int? ResolveConditionalRetentionSeconds(string scope, TimeSpan? maximumLifetime)
+        {
+            var ttl = ResolveRetentionSeconds(scope);
+            if (!maximumLifetime.HasValue) return ttl;
+            if (maximumLifetime.Value <= TimeSpan.Zero || maximumLifetime.Value.TotalSeconds > Int32.MaxValue)
+                throw new ArgumentOutOfRangeException(nameof(maximumLifetime));
+            if (!ttl.HasValue && !UsesRetentionPolicy && RetentionSeconds > 0)
+                ttl = RetentionSeconds;
+            if (!ttl.HasValue || Definition.ResolveRetention(scope).IsProtected)
+                throw new InvalidOperationException("An expiry cap requires an existing expiring retention policy.");
+            return Math.Min(ttl.Value, (int)Math.Ceiling(maximumLifetime.Value.TotalSeconds));
+        }
+
         public string CreateTableCql()
         {
             var columns = Properties.Select(property => $"{property.CqlIdentifier} {property.CqlType}").ToList();
