@@ -132,12 +132,13 @@ AND default_time_to_live = {RetentionSeconds}";
             return $"ALTER TABLE {CqlTableName} WITH default_time_to_live = {RetentionSeconds}";
         }
 
-        public string InsertCql(bool perWriteTtl = false)
+        public string InsertCql(bool perWriteTtl = false, bool ifNotExists = false)
         {
             var columns = Properties.Select(property => property.CqlIdentifier).ToList();
             if (UsesTimeBuckets) columns.Add(CassandraCqlIdentifier.Quote(BucketColumnName));
             var markers = String.Join(", ", columns.Select(_ => "?"));
             var cql = $"INSERT INTO {CqlTableName} ({String.Join(", ", columns)}) VALUES ({markers})";
+            if (ifNotExists) cql += " IF NOT EXISTS";
             return perWriteTtl ? cql + " USING TTL ?" : cql;
         }
 

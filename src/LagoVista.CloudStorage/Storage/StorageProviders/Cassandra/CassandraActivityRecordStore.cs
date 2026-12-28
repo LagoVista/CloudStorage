@@ -17,7 +17,7 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Cassandra
     /// provider paging cursors.
     /// </summary>
     [CriticalCoverage]
-    public sealed class CassandraActivityRecordStore<TRecord> : IActivityRecordStore<TRecord>
+    public sealed class CassandraActivityRecordStore<TRecord> : IActivityRecordStore<TRecord>, IConditionalActivityRecordStore<TRecord>
         where TRecord : IActivityRecord, new()
     {
         private const int BatchInsertConcurrency = 16;
@@ -27,6 +27,8 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Cassandra
         private volatile bool _schemaReady;
         private PreparedStatement _insert;
         private PreparedStatement _insertWithTtl;
+        private PreparedStatement _insertIfAbsent;
+        private PreparedStatement _insertIfAbsentWithTtl;
 
         public CassandraActivityRecordStore(
             ICassandraSessionFactory sessionFactory,
@@ -49,6 +51,44 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Cassandra
             await session.ExecuteAsync(insert.Bind(values.ToArray())).ConfigureAwait(false);
 
             cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        public async Task<ConditionalActivityInsertResult<TRecord>> TryInsertAsync(
+            TRecord record, CancellationToken cancellationToken = default, TimeSpan? maximumLifetime = null)
+        {
+            if (record == null) throw new ArgumentNullException(nameof(record));
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var session = await GetReadySessionAsync().ConfigureAwait(false);
+            var ttl = _map.ResolveRetentionSeconds(record.OrganizationId);
+            if (maximumLifetime.HasValue)
+            {
+                if (maximumLifetime.Value <= TimeSpan.Zero || maximumLifetime.Value.TotalSeconds > Int32.MaxValue)
+                    throw new ArgumentOutOfRangeException(nameof(maximumLifetime));
+                var cap = (int)Math.Ceiling(maximumLifetime.Value.TotalSeconds);
+                if (!ttl.HasValue && _map.RetentionSeconds > 0) ttl = _map.RetentionSeconds;
+                ttl = ttl.HasValue ? Math.Min(ttl.Value, cap) : cap;
+            }
+            PreparedStatement insert;
+            if (ttl.HasValue)
+            {
+                if (_insertIfAbsentWithTtl == null)
+                    _insertIfAbsentWithTtl = await session.PrepareAsync(_map.InsertCql(true, true)).ConfigureAwait(false);
+                insert = _insertIfAbsentWithTtl;
+            }
+            else
+            {
+                if (_insertIfAbsent == null)
+                    _insertIfAbsent = await session.PrepareAsync(_map.InsertCql(false, true)).ConfigureAwait(false);
+                insert = _insertIfAbsent;
+            }
+            var values = _map.Values(record).ToList();
+            if (ttl.HasValue) values.Add(ttl.Value);
+            var rows = await session.ExecuteAsync(insert.Bind(values.ToArray())).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            var row = rows.FirstOrDefault() ?? throw new InvalidOperationException("Conditional activity insert returned no result.");
+            var applied = row.GetValue<bool>("[applied]");
+            return new ConditionalActivityInsertResult<TRecord>(applied, applied ? record : _map.Read(row));
         }
 
         public async Task InsertBatchAsync(IEnumerable<TRecord> records, CancellationToken cancellationToken = default)

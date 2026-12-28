@@ -97,6 +97,17 @@ namespace LagoVista.CloudStorage.Storage
             return services.AddActivityRecordStore<TRecord, StorageProviders.Cassandra.CassandraActivityRecordStore<TRecord>>(configure);
         }
 
+        /// <summary>Opt in to conditional activity insertion without changing ordinary activity writers.</summary>
+        public static IServiceCollection AddConditionalActivityRecordStore<TRecord>(
+            this IServiceCollection services, Action<StorageDefinition<TRecord>> configure)
+            where TRecord : IActivityRecord, new()
+        {
+            services.AddActivityRecordStore<TRecord>(configure);
+            services.AddScoped<IConditionalActivityRecordStore<TRecord>>(provider =>
+                (IConditionalActivityRecordStore<TRecord>)provider.GetRequiredService<IActivityRecordStore<TRecord>>());
+            return services;
+        }
+
         public static IServiceCollection AddOperationalDataStore<TRecord, TStore>(
             this IServiceCollection services,
             Action<StorageDefinition<TRecord>> configure = null)
