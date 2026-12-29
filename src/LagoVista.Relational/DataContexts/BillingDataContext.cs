@@ -71,6 +71,9 @@ namespace LagoVista.Relational.DataContexts
         public DbSet<InvoiceDTO> Invoices { get; set; }
         public DbSet<InvoiceLineItemDTO> InvoiceLineItems { get; set; }
         public DbSet<InvoiceLogsDTO> InvoiceLogs { get; set; }
+        public DbSet<PaymentTransactionDTO> PaymentTransactions { get; set; }
+        public DbSet<PaymentTransactionJournalDTO> PaymentTransactionJournal { get; set; }
+
 
 
 
@@ -133,6 +136,8 @@ namespace LagoVista.Relational.DataContexts
             InvoiceDTO.Configure(modelBuilder);
             InvoiceLineItemDTO.Configure(modelBuilder);
             InvoiceLogsDTO.Configure(modelBuilder);
+            PaymentTransactionDTO.Configure(modelBuilder);
+            PaymentTransactionJournalDTO.Configure(modelBuilder);
 
             LicenseDTO.Configure(modelBuilder);
             LicenseUsageDTO.Configure(modelBuilder);

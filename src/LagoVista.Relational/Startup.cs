@@ -25,7 +25,12 @@ namespace LagoVista.Relational
         public static void ConfigureDataContextServices(IConfigurationRoot configurationRoot, IServiceCollection services, ILogger logger)
         {
             ConfigurePlatformSmokeTests(services);
+            ConfigureBillingDataContextServices(configurationRoot, services, logger);
+        }
 
+        // Focused BillingDb registration for internal appliances that do not need unrelated PostgreSQL smoke tests.
+        public static void ConfigureBillingDataContextServices(IConfigurationRoot configurationRoot, IServiceCollection services, ILogger logger)
+        {
             var section = configurationRoot.GetSection("BillingDb");
             var connectionSettings = CreateConnectionSettings(section);
 
