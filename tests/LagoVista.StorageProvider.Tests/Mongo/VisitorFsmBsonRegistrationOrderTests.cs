@@ -40,7 +40,7 @@ namespace LagoVista.StorageProvider.Tests.Mongo
         }
 
         [TestMethod]
-        public void NestedPersonaFirst_ExposesExistingClassMapCompatibilityGap()
+        public void NestedPersonaFirst_AllowsProviderOwnedVersionMetadata()
         {
             // The persona/document path serializes an embedded FSM state before the
             // same CLR type is first used as a standalone ApplicationData record.
@@ -57,13 +57,13 @@ namespace LagoVista.StorageProvider.Tests.Mongo
             Assert.IsTrue(BsonClassMap.IsClassMapRegistered(typeof(NestedFirstState)),
                 "The persona path must initialize the nested state BSON class map.");
 
-            // ApplicationData's current compatibility method returns immediately
-            // when that class map already exists.
+            // The central convention must already have made the nested map compatible.
+            Assert.IsTrue(BsonClassMap.LookupClassMap(typeof(NestedFirstState)).IgnoreExtraElements);
             InvokeProviderCompatibility<NestedFirstState>();
 
-            Assert.ThrowsException<FormatException>(() =>
-                BsonSerializer.Deserialize<NestedFirstState>(
-                    new BsonDocument { { "Key", "welcome" }, { "_storageVersion", "version-1" } }));
+            var record = BsonSerializer.Deserialize<NestedFirstState>(
+                new BsonDocument { { "Key", "welcome" }, { "_storageVersion", "version-1" } });
+            Assert.AreEqual("welcome", record.Key);
         }
 
         [TestMethod]
@@ -126,6 +126,81 @@ namespace LagoVista.StorageProvider.Tests.Mongo
             var record = BsonSerializer.Deserialize<ConcurrentProjection>(
                 new BsonDocument { { "Key", "welcome" }, { "Unmapped", true } });
             Assert.AreEqual("welcome", record.Key);
+        }
+
+        [TestMethod]
+        public void LegacyAgentContext_IgnoresUnknownRootAndNestedFields()
+        {
+            var document = LegacyAgentContextDocument();
+            var context = BsonSerializer.Deserialize<AgentContextFixture>(document);
+
+            Assert.AreEqual("context", context.Name);
+            Assert.AreEqual("discovery", context.Settings.Mode);
+            Assert.AreEqual(2, context.Roles.Count);
+            Assert.AreEqual("concierge", context.Roles[0].Key);
+            Assert.AreEqual(3, context.Roles[0].Priority);
+            Assert.AreEqual("specialist", context.Roles[1].Key);
+            Assert.AreEqual(5, context.Roles[1].Priority);
+        }
+
+        [TestMethod]
+        public void LegacyAgentContext_IncompatibleKnownFieldStillFails()
+        {
+            var document = LegacyAgentContextDocument();
+            document["Roles"].AsBsonArray[0].AsBsonDocument["Priority"] = new BsonDocument("invalid", true);
+
+            Assert.ThrowsException<FormatException>(() =>
+                BsonSerializer.Deserialize<AgentContextFixture>(document));
+        }
+
+        [TestMethod]
+        public void LegacyAgentContext_MalformedBsonStillFails()
+        {
+            var bytes = LegacyAgentContextDocument().ToBson();
+            // Corrupt the first element's BSON type marker.
+            bytes[4] = 0x42;
+
+            Assert.ThrowsException<FormatException>(() =>
+                BsonSerializer.Deserialize<AgentContextFixture>(bytes));
+        }
+
+        private static BsonDocument LegacyAgentContextDocument()
+        {
+            return new BsonDocument
+            {
+                { "Name", "context" },
+                { "RetiredRootField", true },
+                { "Settings", new BsonDocument { { "Mode", "discovery" }, { "RetiredSetting", true } } },
+                { "Roles", new BsonArray
+                    {
+                        new BsonDocument
+                        {
+                            { "Key", "concierge" },
+                            { "Priority", 3 },
+                            { "DefaultPromptTokenProduct", new BsonDocument("Id", "legacy-product") }
+                        },
+                        new BsonDocument { { "Key", "specialist" }, { "Priority", 5 }, { "RetiredRoleField", true } }
+                    }
+                }
+            };
+        }
+
+        private sealed class AgentContextFixture
+        {
+            public string Name { get; set; }
+            public AgentSettingsFixture Settings { get; set; }
+            public System.Collections.Generic.List<AgentContextRoleFixture> Roles { get; set; }
+        }
+
+        private sealed class AgentSettingsFixture
+        {
+            public string Mode { get; set; }
+        }
+
+        private sealed class AgentContextRoleFixture
+        {
+            public string Key { get; set; }
+            public int Priority { get; set; }
         }
 
         private static async Task InvokeConcurrently(Action action)

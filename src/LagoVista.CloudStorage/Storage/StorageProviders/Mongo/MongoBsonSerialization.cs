@@ -33,6 +33,13 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
             {
                 if (_configured) return;
 
+                // Register before any application class map is created, including nested models.
+                ConventionRegistry.Register(
+                    "LagoVistaIgnoreExtraElements",
+                    new ConventionPack { new IgnoreExtraElementsConvention(true) },
+                    type => type.Namespace == "LagoVista" ||
+                        (type.Namespace != null && type.Namespace.StartsWith("LagoVista.", StringComparison.Ordinal)));
+
                 BsonSerializer.TryRegisterSerializer(
                     typeof(object),
                     new ObjectSerializer(type =>
