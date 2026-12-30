@@ -151,7 +151,10 @@ namespace LagoVista.Relational
             });
         }
 
-        protected async Task<TResult> RetryOnConcurrencyAsync<TResult>(Func<Task<TResult>> work, int maxAttempts = 3)
+        protected Task<TResult> RetryOnConcurrencyAsync<TResult>(Func<Task<TResult>> work, int maxAttempts = 3)
+            => RetryOnConcurrencyAsync(work, LogLevel.Warning, maxAttempts);
+
+        protected async Task<TResult> RetryOnConcurrencyAsync<TResult>(Func<Task<TResult>> work, LogLevel retryLogLevel, int maxAttempts = 3)
         {
             if (work == null) throw new ArgumentNullException(nameof(work));
             if (maxAttempts <= 0) throw new ArgumentOutOfRangeException(nameof(maxAttempts));
@@ -164,7 +167,7 @@ namespace LagoVista.Relational
                 }
                 catch (DbUpdateConcurrencyException) when (attempt < maxAttempts)
                 {
-                    _adminlogger.AddCustomEvent(LogLevel.Warning, this.Tag(), $"Concurrency conflict detected on attempt {attempt}. Retrying...");
+                    _adminlogger.AddCustomEvent(retryLogLevel, this.Tag(), $"Concurrency conflict detected on attempt {attempt}. Retrying...");
 
                     // Small backoff helps reduce repeated collisions
                     await Task.Delay(Random.Shared.Next(5, 25) * attempt);
@@ -174,7 +177,12 @@ namespace LagoVista.Relational
             throw new InvalidOperationException("Unreachable.");
         }
 
-        protected async Task<TResult> WithContextTransactionAsync<TResult>(EntityHeader org, EntityHeader user, Func<TContext, Task<TResult>> work)
+        protected Task<TResult> WithContextTransactionAsync<TResult>(EntityHeader org, EntityHeader user, Func<TContext, Task<TResult>> work)
+            => WithContextTransactionAsync(org, user, work, logWorkExceptions: true);
+
+        // Callers that own terminal exception logging may defer work exceptions to that boundary.
+        // Rollback failures are always logged here.
+        protected async Task<TResult> WithContextTransactionAsync<TResult>(EntityHeader org, EntityHeader user, Func<TContext, Task<TResult>> work, bool logWorkExceptions)
         {
             await using var rootContext = CreateContext();
             var strategy = rootContext.Database.CreateExecutionStrategy();
@@ -200,10 +208,13 @@ namespace LagoVista.Relational
                         _adminlogger.AddException(this.Tag(), rollbackEx);
                     }
 
-                    if (ex.InnerException != null)
-                        _adminlogger.AddException(this.Tag(), ex.InnerException);
+                    if (logWorkExceptions)
+                    {
+                        if (ex.InnerException != null)
+                            _adminlogger.AddException(this.Tag(), ex.InnerException);
 
-                    _adminlogger.AddException(this.Tag(), ex);
+                        _adminlogger.AddException(this.Tag(), ex);
+                    }
                     throw;
                 }
             });
