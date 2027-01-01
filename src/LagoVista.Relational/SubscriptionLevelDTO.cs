@@ -1,3 +1,5 @@
+using LagoVista.Core;
+using LagoVista.Core.Models;
 using LagoVista.Models;
 using Microsoft.EntityFrameworkCore;
 using System;
@@ -7,7 +9,7 @@ using System.ComponentModel.DataAnnotations.Schema;
 namespace LagoVista.Relational
 {
     [Table("SubscriptionLevels", Schema = "dbo")]
-    public class SubscriptionLevelDTO
+    public class SubscriptionLevelDTO : IEntityHeaderFactory
     {
         [Key]
         public Guid Id { get; set; }
@@ -33,6 +35,8 @@ namespace LagoVista.Relational
         public ProductDTO Product { get; set; }
 
         public RecurringCycleTypeDTO WorkUnitResetCycleType { get; set; }
+
+        public EntityHeader ToEntityHeader() => EntityHeader.Create(Id.ToString(), Name);
 
         public static void Configure(ModelBuilder modelBuilder)
         {

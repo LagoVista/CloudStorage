@@ -22,6 +22,8 @@ namespace LagoVista.Relational
 
         public Guid? CustomerId { get; set; }
 
+        public Guid? SubscriptionLevelId { get; set; }
+
         public string PaymentTokenCustomerId { get; set; }
 
         public string PaymentAccountId { get; set; }
@@ -69,6 +71,9 @@ namespace LagoVista.Relational
         public CustomerDTO Customer { get; set; }
 
         [IgnoreOnMapTo]
+        public SubscriptionLevelDTO SubscriptionLevel { get; set; }
+
+        [IgnoreOnMapTo]
         public List<InvoiceDTO> Invoices { get; set; }
 
         [IgnoreOnMapTo]
@@ -87,6 +92,8 @@ namespace LagoVista.Relational
             entity.HasOne(x => x.LastUpdatedByUser).WithMany().HasForeignKey(x => x.LastUpdatedById).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(x => x.Organization).WithMany().HasForeignKey(x => x.OrganizationId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(x => x.Customer).WithMany(x => x.Subscriptions).HasForeignKey(x => x.CustomerId).OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(x => x.SubscriptionLevel).WithMany().HasForeignKey(x => x.SubscriptionLevelId).OnDelete(DeleteBehavior.Restrict);
 
             // Key / indexes / concurrency
             entity.HasKey(x => x.Id);
@@ -120,6 +127,8 @@ namespace LagoVista.Relational
             entity.Property(x => x.TrialExpirationDate).HasColumnOrder(26);
             entity.Property(x => x.IsTrial).HasColumnOrder(27);
 
+            entity.Property(x => x.SubscriptionLevelId).HasColumnOrder(28);
+
             // Storage types
             entity.Property(x => x.Id).HasColumnType(StandardDBTypes.UuidStorage(provider));
             entity.Property(x => x.CreatedById).HasColumnType(StandardDBTypes.NormalizedId32Storage(provider));
@@ -132,6 +141,7 @@ namespace LagoVista.Relational
             entity.Property(x => x.Status).HasColumnType(StandardDBTypes.StatusStorage(provider));
             entity.Property(x => x.Description).HasColumnType(StandardDBTypes.TextMax(provider));
             entity.Property(x => x.CustomerId).HasColumnType(StandardDBTypes.UuidStorage(provider));
+            entity.Property(x => x.SubscriptionLevelId).HasColumnType(StandardDBTypes.UuidStorage(provider));
             entity.Property(x => x.PaymentTokenCustomerId).HasColumnType(StandardDBTypes.TextShort(provider));
             entity.Property(x => x.PaymentTokenSecretId).HasColumnType(StandardDBTypes.TextShort(provider));
             entity.Property(x => x.PaymentTokenDate).HasColumnType(StandardDBTypes.CalendarDateStorage(provider));
