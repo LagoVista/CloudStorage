@@ -630,13 +630,18 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
             if (!String.IsNullOrWhiteSpace(listRequest.CategoryKey))
                 filters.Add(Builders<TEntityFactory>.Filter.Eq(item => item.Category.Key, listRequest.CategoryKey));
 
+            var searchFilter = CreateSummarySearchFilter<TEntityFactory>(listRequest.SearchText);
+            if (searchFilter != null)
+                filters.Add(searchFilter);
+
             var filter = Builders<TEntityFactory>.Filter.And(filters);
             LogQuery(nameof(QuerySummaryAsync), entityType, collection.CollectionNamespace.CollectionName,
                 $"{query}; PageIndex={listRequest.PageIndex}; PageSize={listRequest.PageSize}; ShowDeleted={listRequest.ShowDeleted}; ShowDrafts={listRequest.ShowDrafts}; CategoryKey={listRequest.CategoryKey}");
             var find = collection.Find(filter);
 
-            if (sort != null)
-                find = find.Sort(CreateSummarySortDefinition(sort, descending));
+            var summarySort = ResolveSummarySortDefinition(sort, listRequest, descending);
+            if (summarySort != null)
+                find = find.Sort(summarySort);
 
             var entities = await find
                 .Skip(Math.Max(0, listRequest.PageIndex - 1) * listRequest.PageSize)
@@ -645,6 +650,39 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
                 .ConfigureAwait(false);
 
             return ListResponse<TEntityFactory>.Create(listRequest, entities);
+        }
+
+        internal static FilterDefinition<TEntityFactory> CreateSummarySearchFilter<TEntityFactory>(string searchText)
+        {
+            return String.IsNullOrWhiteSpace(searchText) ? null :
+                Builders<TEntityFactory>.Filter.Regex("Name", new BsonRegularExpression(Regex.Escape(searchText), "i"));
+        }
+
+        internal static SortDefinition<TEntityFactory> ResolveSummarySortDefinition<TEntityFactory>(
+            Expression<Func<TEntityFactory, string>> sort, ListRequest listRequest, bool descending)
+        {
+            // The repository has already resolved explicit OrderBy/OrderByDesc.
+            // Standard sort headers only override the repository default when no explicit order is set.
+            if (listRequest.OrderBy == null && listRequest.OrderByDesc == null)
+            {
+                var field = listRequest.SortField?.Trim().ToLowerInvariant() switch
+                {
+                    "name" => "Name",
+                    "rating" => "Stars",
+                    "creationdate" => "CreationDate",
+                    "lastupdatedate" or "lastupdateddate" => "LastUpdatedDate",
+                    _ => null
+                };
+                if (field != null)
+                    return listRequest.SortDescending == true
+                        ? Builders<TEntityFactory>.Sort.Descending(field)
+                        : Builders<TEntityFactory>.Sort.Ascending(field);
+
+                if (String.IsNullOrWhiteSpace(listRequest.SortField) && listRequest.SortDescending.HasValue)
+                    descending = listRequest.SortDescending.Value;
+            }
+
+            return sort == null ? null : CreateSummarySortDefinition(sort, descending);
         }
 
         // UtcTimestamp is persisted as a scalar BSON string. When a repository passes
