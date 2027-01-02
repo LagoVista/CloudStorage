@@ -670,7 +670,8 @@ namespace LagoVista.CloudStorage.Storage.StorageProviders.Mongo
                     "name" => "Name",
                     "rating" => "Stars",
                     "creationdate" => "CreationDate",
-                    "lastupdatedate" or "lastupdateddate" => "LastUpdatedDate",
+                    "lastupdatedate" => "LastUpdatedDate",
+                    "lastupdateddate" => "LastUpdatedDate",
                     _ => null
                 };
                 if (field != null)
